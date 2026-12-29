@@ -81,6 +81,11 @@ def run(engine):
             )
             assert login.status_code == 200, login.text
             headers = {"Authorization": "Bearer " + login.json()["access_token"]}
+            for path in ("/api/v1/dossiers", "/api/v1/dossiers/"):
+                dossiers = client.get(path, headers=headers, follow_redirects=False)
+                assert dossiers.status_code == 200, dossiers.text
+                assert dossiers.json() == []
+
             project = client.post(
                 "/api/v1/agency/projects",
                 headers=headers,

@@ -160,7 +160,8 @@ class TaskResponse(BaseModel):
 # DOSSIER ENDPOINTS
 # ============================================================================
 
-@router.get("/", response_model=List[DossierSummary])
+@router.get("/", response_model=List[DossierSummary], include_in_schema=False)
+@router.get("", response_model=List[DossierSummary])
 async def list_dossiers(
     state: Optional[str] = Query(None, description="Filter by state"),
     q: Optional[str] = Query(None, description="Search in title/summary"),

@@ -1033,6 +1033,12 @@
 /* ============================================
    MOBILE RESPONSIVE UTILITIES
    ============================================ */
+@media (max-width: 1023px) {
+  body:has(.radar-mobile-bottom-nav) .radar-cookie-preferences {
+    bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
 @layer utilities {
   /* Safe area padding for notched phones */
   .safe-top { padding-top: env(safe-area-inset-top); }
