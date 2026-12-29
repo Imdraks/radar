@@ -1,20 +1,20 @@
 'use client';
 import { EventExpenses } from '@/components/EventExpenses';
+import { EventArtists, type ProductionEvent, useEventDetails } from '@/components/EventDetails';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { AppLayout, ProtectedRoute } from '@/components/layout';
 import { useSubscriptionStore } from '@/store/subscriptionStore';
-interface Event { id: number; name: string; venue?: string; starts_at: string; ends_at: string; project_id: number; forecast_budget?: string; }
 function Events() {
   const client = useQueryClient();
   const workspace = useSubscriptionStore(s => s.subscription?.workspace_id);
-  const { data: events, isLoading, isError } = useQuery<Event[]>({ queryKey: ['production-events', workspace], queryFn: async () => (await api.get('/events')).data });
+  const { data: events, isLoading, isError } = useQuery<ProductionEvent[]>({ queryKey: ['production-events', workspace], queryFn: async () => (await api.get('/events')).data });
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
-  const { data: detail, isError: detailError } = useQuery<{ artists: { id: string; name: string }[] }>({ queryKey: ['event', workspace, selected], queryFn: async () => (await api.get(`/events/${selected}`)).data, enabled: selected !== null });
+  const { data: detail, isError: detailError } = useEventDetails(selected);
   const artist = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('artist') : null;
   return <div className="space-y-6">
     <h1 className="text-3xl font-semibold">Événements</h1>
@@ -45,7 +45,11 @@ function Events() {
       <Link className="block underline" href={`/projects/${event.project_id}`}>Production, documents et tâches</Link>
       <button className="underline" onClick={() => setSelected(event.id)}>Voir les artistes</button>
       {artist && <button disabled={pending} className="block underline" onClick={async () => { setPending(true); try { await api.post(`/events/${event.id}/artists/${encodeURIComponent(artist)}`); setMessage('Artiste ajouté à l’événement.'); await client.invalidateQueries({ queryKey: ['event', workspace, event.id] }); } catch { setMessage('Impossible d’ajouter cet artiste.'); } finally { setPending(false); } }}>Ajouter l’artiste sélectionné</button>}
-      {selected === event.id && (detailError ? <p role="alert">Artistes indisponibles.</p> : detail?.artists.length ? detail.artists.map(a => <Link key={a.id} className="block underline" href={`/discovery/${a.id}`}>{a.name}</Link>) : <p>Aucun artiste enregistré.</p>)}
+      {selected === event.id && (
+        detailError ? <p role="alert">Artistes indisponibles.</p>
+        : detail ? <EventArtists artists={detail.artists} />
+        : <p role="status">Chargement des artistes…</p>
+      )}
       {selected === event.id && <EventExpenses eventId={event.id} />}
     </article>)}</div>}
   </div>;
