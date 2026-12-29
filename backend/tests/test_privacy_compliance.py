@@ -33,6 +33,71 @@ def test_rights_are_authenticated_not_subscription_gated_and_do_not_delete(
     )
 
 
+def test_rights_history_can_reach_older_own_requests(client, headers, actors, db_session):
+    user, other = actors[0][:2]
+    timestamp = datetime(2026, 11, 17)
+    rows = [
+        PrivacyRequest(
+            user_id=user.id, kind="access", scope="personal", details=str(index),
+            status="answered", created_at=timestamp, response_due_at=timestamp,
+        )
+        for index in range(101)
+    ]
+    db_session.add_all(rows)
+    db_session.add(
+        PrivacyRequest(
+            user_id=other.id, kind="access", scope="personal", details="Another account",
+            created_at=timestamp, response_due_at=timestamp,
+        )
+    )
+    db_session.commit()
+
+    path = "/api/v1/privacy/requests"
+    first = client.get(path, headers=headers())
+    assert first.status_code == 200
+    assert first.headers["X-Radar-Has-More"] == "true"
+    assert [item["id"] for item in first.json()] == [row.id for row in rows[1:]][::-1]
+
+    last = client.get(path, params={"offset": 100}, headers=headers())
+    assert last.headers["X-Radar-Has-More"] == "false"
+    assert last.headers["Cache-Control"] == "no-store"
+    assert [item["id"] for item in last.json()] == [rows[0].id]
+
+
+def test_operator_queue_paginates_and_keeps_terminal_records_searchable(
+    client, headers, actors, db_session
+):
+    timestamp = datetime(2026, 10, 17)
+    pending = [
+        PrivacyRequest(
+            user_id=actors[0][0].id, kind="access", scope="personal", details=str(index),
+            status="received" if index % 2 else "in_progress", response_due_at=timestamp,
+        )
+        for index in range(201)
+    ]
+    closed = PrivacyRequest(
+        kind="access", scope="personal", details="Closed", status="answered",
+        response_due_at=timestamp,
+    )
+    db_session.add_all([*pending, closed])
+    db_session.commit()
+    path = "/api/v1/privacy/admin/requests"
+
+    first = client.get(path, headers=headers(2))
+    assert first.status_code == 200
+    assert first.headers["X-Radar-Has-More"] == "true"
+    assert [item["id"] for item in first.json()] == [row.id for row in pending[:200]]
+
+    remainder = client.get(path, params={"offset": 200}, headers=headers(2))
+    assert remainder.headers["X-Radar-Has-More"] == "false"
+    assert [item["id"] for item in remainder.json()] == [pending[-1].id]
+
+    archive = client.get(path, params={"status": "answered", "limit": 1}, headers=headers(2))
+    assert [item["id"] for item in archive.json()] == [closed.id]
+    assert archive.headers["X-Radar-Has-More"] == "false"
+    assert client.get(path, params={"offset": 200}, headers=headers()).status_code == 403
+
+
 def test_workspace_rights_require_membership_and_administration(
     client, actors, headers
 ):

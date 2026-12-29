@@ -16,6 +16,7 @@ Version du 13 novembre 2026. Responsable à désigner par l’éditeur ; aucune 
 ## Demandes de droits et fin de service
 
 - Désigner un opérateur et un suppléant ; surveiller quotidiennement `/admin/privacy-requests` et la boîte de contact publiée. Une personne extérieure/non connectée doit pouvoir utiliser ce contact ; ne pas exiger la création d’un compte pour exercer un droit.
+- La vue « À traiter » classe les dossiers ouverts par échéance de suivi et signale les échéances dépassées. Parcourir les pages suivantes si la file se prolonge. Les filtres « Réponses disponibles » et « Refus motivés » donnent accès aux dossiers clos.
 - Les demandes `received` / `in_progress` sont prioritaires. Vérifier l’identité de façon proportionnée si nécessaire, distinguer demande personnelle et mandat d’un client responsable de traitement, et préserver les données d’autres personnes.
 - L’échéance du portail est un repère d’un mois calendaire ; informer la personne des suites et, lorsque légalement justifiée, d’une extension dans les délais. Résiliation et changement de prestataire ont des règles et engagements distincts.
 - Rechercher les données pertinentes, y compris systèmes externes, et expliquer les exceptions ou limites. Le téléchargement JSON du compte est partiel : ne jamais le présenter comme une réponse complète sans examen.

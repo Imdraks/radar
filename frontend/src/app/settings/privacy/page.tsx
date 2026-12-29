@@ -4,8 +4,9 @@ import { useState, useSyncExternalStore, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppLayout, ProtectedRoute } from '@/components/layout';
+import { RightsPagination } from '@/components/legal/RightsPagination';
 import { api } from '@/lib/api';
-import { privacyFetch, requestStatus, rightsLabels, type RightsRequest } from '@/lib/privacy-api';
+import { fetchRightsPage, privacyFetch, requestStatus, rightsLabels } from '@/lib/privacy-api';
 import { useAuthStore } from '@/store/auth';
 import { selectedWorkspace } from '@/store/subscriptionStore';
 
@@ -32,7 +33,7 @@ async function downloadPrivacyFile(path: string, filename: string) {
   URL.revokeObjectURL(url);
 }
 
-function RequestForm({ workspace, userId }: { workspace?: AccountWorkspace; userId?: number }) {
+function RequestForm({ workspace, userId, onSaved }: { workspace?: AccountWorkspace; userId?: number; onSaved: () => void }) {
   const cache = useQueryClient();
   const [scope, setScope] = useState<'personal' | 'workspace'>('personal');
   const [kind, setKind] = useState('access');
@@ -58,6 +59,7 @@ function RequestForm({ workspace, userId }: { workspace?: AccountWorkspace; user
       element.reset();
       setScope('personal');
       setKind('access');
+      onSaved();
       await cache.invalidateQueries({ queryKey: ['privacy-requests', userId] });
     } catch (error) {
       setMessage((error as Error).message);
@@ -101,6 +103,7 @@ function Content() {
   const workspaceId = useSyncExternalStore(subscribeToWorkspace, selectedWorkspace, () => undefined);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [page, setPage] = useState(0);
   const [inventory, setInventory] = useState<{ workspaceId: number; rows: RetentionRow[] } | null>(null);
   const { data: workspaces } = useQuery<AccountWorkspace[]>({
     queryKey: ['account-workspace-data-access', user?.id],
@@ -109,9 +112,9 @@ function Content() {
   });
   const workspace = workspaces?.find(space => space.id === workspaceId && space.can_manage_data);
   const canChooseManagedWorkspace = workspaces?.some(space => space.can_manage_data);
-  const { data, isLoading, isError } = useQuery<RightsRequest[]>({
-    queryKey: ['privacy-requests', user?.id],
-    queryFn: async () => (await privacyFetch('requests')).json(),
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ['privacy-requests', user?.id, page],
+    queryFn: ({ signal }) => fetchRightsPage('requests', page, signal),
     enabled: !!user,
   });
 
@@ -139,7 +142,7 @@ function Content() {
       <button type="button" disabled={busy} className="rounded-lg border bg-card px-4 py-2" onClick={() => runDataAction(() => downloadPrivacyFile('account-export', 'radar-account.json'))}>Exporter mes données de compte (JSON)</button>
       <p className="text-xs text-muted-foreground">Export partiel de l’identité du compte et de ses demandes. Les mots de passe et les données des autres membres en sont exclus.</p>
     </section>
-    <RequestForm key={workspaceId ?? 'no-workspace'} workspace={workspace} userId={user?.id} />
+    <RequestForm key={workspaceId ?? 'no-workspace'} workspace={workspace} userId={user?.id} onSaved={() => setPage(0)} />
     {workspace && <section className="space-y-3 rounded-xl border bg-card p-5">
       <h2 className="font-semibold">Restitution des données du workspace</h2>
       <p className="text-sm font-medium">{workspace.name}</p>
@@ -161,7 +164,7 @@ function Content() {
     {message && <p role="status" className="rounded-lg border p-3 text-sm">{message}</p>}
     <section className="space-y-4">
       <h2 className="text-lg font-semibold">Mes demandes</h2>
-      {isLoading ? <p>Chargement…</p> : isError ? <p role="alert">Impossible de charger vos demandes.</p> : !data?.length ? <p>Aucune demande enregistrée.</p> : data.map(row =>
+      {isLoading ? <p>Chargement…</p> : isError ? <p role="alert">Impossible de charger vos demandes.</p> : !data?.items.length ? <p>{page > 0 ? 'Aucune demande sur cette page.' : 'Aucune demande enregistrée.'}</p> : data.items.map(row =>
         <article key={row.id} className="space-y-2 rounded-xl border bg-card p-5">
           <h3 className="font-medium">N°{row.id} · {rightsLabels[row.kind] || row.kind} · {requestStatus[row.status] || row.status}</h3>
           <p className="text-xs text-muted-foreground">Reçue le {new Date(row.created_at + 'Z').toLocaleDateString('fr-FR')} · échéance de suivi : {new Date(row.response_due_at + 'Z').toLocaleDateString('fr-FR')}</p>
@@ -169,6 +172,7 @@ function Content() {
           {row.response && <p className="whitespace-pre-wrap rounded-lg bg-violet-50 p-3 text-sm text-violet-950">{row.response}</p>}
         </article>
       )}
+      <RightsPagination page={page} hasMore={data?.hasMore ?? false} disabled={isLoading} onPageChange={setPage} />
     </section>
   </div>;
 }

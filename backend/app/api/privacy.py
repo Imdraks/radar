@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal, Optional
 from dateutil.relativedelta import relativedelta
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy.orm import Session
@@ -87,6 +87,12 @@ def serialize(row):
     }
 
 
+def request_page(query, response: Response, offset: int, limit: int):
+    rows = query.offset(offset).limit(limit + 1).all()
+    response.headers["X-Radar-Has-More"] = "true" if len(rows) > limit else "false"
+    return rows[:limit]
+
+
 @router.post("/requests", status_code=201)
 def submit_request(
     data: RightsInput,
@@ -125,14 +131,19 @@ def submit_request(
 
 
 @router.get("/requests")
-def my_requests(db: Session = Depends(get_db), user=Depends(get_current_user)):
-    return [
-        serialize(row)
-        for row in db.query(PrivacyRequest)
+def my_requests(
+    response: Response,
+    offset: int = Query(0, ge=0, le=2_147_483_647),
+    limit: int = Query(100, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    query = (
+        db.query(PrivacyRequest)
         .filter_by(user_id=user.id)
-        .order_by(PrivacyRequest.created_at.desc())
-        .limit(100)
-    ]
+        .order_by(PrivacyRequest.created_at.desc(), PrivacyRequest.id.desc())
+    )
+    return [serialize(row) for row in request_page(query, response, offset, limit)]
 
 
 @router.get("/account-export")
@@ -168,7 +179,10 @@ def account_export(db: Session = Depends(get_db), user=Depends(get_current_user)
 
 @router.get("/admin/requests")
 def admin_requests(
+    response: Response,
     status: Optional[Literal["received", "in_progress", "answered", "refused"]] = None,
+    offset: int = Query(0, ge=0, le=2_147_483_647),
+    limit: int = Query(200, ge=1, le=200),
     db: Session = Depends(get_db),
     admin=Depends(get_current_platform_admin),
 ):
@@ -177,9 +191,10 @@ def admin_requests(
         query = query.filter_by(status=status)
     else:
         query = query.filter(PrivacyRequest.status.in_(["received", "in_progress"]))
+    query = query.order_by(PrivacyRequest.response_due_at, PrivacyRequest.id)
     return [
         {**serialize(row), "user_id": row.user_id, "audit_log": row.audit_log}
-        for row in query.order_by(PrivacyRequest.response_due_at).limit(200)
+        for row in request_page(query, response, offset, limit)
     ]
 
 

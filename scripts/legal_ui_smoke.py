@@ -2,13 +2,21 @@
 
 import asyncio, json, os, io
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from zipfile import ZipFile
 from playwright.async_api import async_playwright, expect
 
 BASE = os.environ.get("RADAR_UI_BASE_URL", "http://127.0.0.1:3000")
 if urlparse(BASE).hostname not in {"localhost", "127.0.0.1"}:
     raise RuntimeError("Legal fixtures only target a local test instance")
+
+
+def rights_row(identifier, status, due="2000-02-01T10:00:00", response=None):
+    return {
+        "id": identifier, "user_id": 42, "workspace_id": None,
+        "kind": "access", "scope": "personal", "status": status, "details": "Demande fictive",
+        "created_at": "2000-01-01T10:00:00", "response_due_at": due, "response": response,
+    }
 
 
 async def check_personal_rights(browser, method, viewport):
@@ -29,6 +37,7 @@ async def check_personal_rights(browser, method, viewport):
         url = urlparse(route.request.url)
         path = url.path.removeprefix("/api/v1")
         status = 200
+        response_headers = {}
         if path == "/auth/setup-check":
             data = {"needs_setup": False}
         elif path == "/auth/sso/providers":
@@ -72,11 +81,16 @@ async def check_personal_rights(browser, method, viewport):
                 assert not url.query, "Personal request must not target a workspace"
                 requests.append(route.request.post_data_json)
                 status, data = 201, {"id": 42}
+            elif method == "password":
+                offset = parse_qs(url.query).get("offset", ["0"])[0]
+                assert offset in {"0", "20"}
+                response_headers["X-Radar-Has-More"] = "true" if offset == "0" else "false"
+                data = [rights_row(41 if offset == "0" else 31, "answered", response="Réponse archivée")]
             else:
                 data = []
         else:
             data = {}
-        await route.fulfill(status=status, json=data)
+        await route.fulfill(status=status, json=data, headers=response_headers)
 
     await context.route("**/api/**", api)
     await context.route("https://www.googletagmanager.com/**", lambda route: route.abort())
@@ -110,6 +124,12 @@ async def check_personal_rights(browser, method, viewport):
         await page.get_by_role("button", name="Enregistrer la demande").click()
         await expect(page.get_by_role("status").filter(has_text="Demande n°42 enregistrée")).to_be_visible()
         assert requests == [request_payload], requests
+        if method == "password":
+            await page.get_by_role("button", name="Page suivante").click()
+            await expect(page.get_by_role("heading", name="N°31 · Accès · Réponse disponible")).to_be_visible()
+            await expect(page.get_by_role("button", name="Page suivante")).to_be_disabled()
+            await page.get_by_role("button", name="Page précédente").click()
+            await expect(page.get_by_role("heading", name="N°41 · Accès · Réponse disponible")).to_be_visible()
         if method == "password_setup":
             for entry in ["/account/workspaces", "/no-workspace"]:
                 await page.goto(BASE + entry)
@@ -117,6 +137,78 @@ async def check_personal_rights(browser, method, viewport):
                 await expect(page.get_by_role("heading", name="Données et droits", exact=True)).to_be_visible()
         assert not errors, errors
         print(f"OK privacy without workspace via {method}, {viewport['width']} × {viewport['height']}")
+    finally:
+        await context.close()
+
+
+async def check_operator_history(browser, width, height):
+    context = await browser.new_context(viewport={"width": width, "height": height}, locale="fr-FR")
+    await context.add_init_script(
+        "localStorage.setItem('access_token','test-operator');"
+        "localStorage.setItem('cookie-consent',JSON.stringify({version:'2026-11-13',"
+        "chosenAt:new Date().toISOString(),analytics:'denied'}))"
+    )
+    pending = [rights_row(1, "received"), rights_row(21, "in_progress", due="2099-01-01T12:00:00")]
+    closed = [rights_row(9, "refused", response="Refus fictif motivé")]
+
+    async def api(route):
+        url = urlparse(route.request.url)
+        path = url.path.removeprefix("/api/v1")
+        query = parse_qs(url.query)
+        response_headers = {}
+        if path == "/auth/me":
+            data = {"id": 1, "email": "operator@example.test", "role": "admin", "is_superuser": True}
+        elif path == "/privacy/admin/requests":
+            assert query["limit"] == ["20"]
+            status = query.get("status", ["pending"])[0]
+            offset = int(query["offset"][0])
+            assert offset in {0, 20}
+            if status == "pending":
+                position = offset // 20
+                data = pending[position:position + 1]
+                response_headers["X-Radar-Has-More"] = "true" if position + 1 < len(pending) else "false"
+            else:
+                data = [row for row in closed if row["status"] == status]
+        elif path == "/privacy/admin/requests/21/respond":
+            body = route.request.post_data_json
+            assert body == {"status": "answered", "response": "Réponse fictive validée", "reference": "TEST-21"}
+            data = {**pending.pop(), **body}
+            closed.append(data)
+        else:
+            data = {}
+        await route.fulfill(status=200, json=data, headers=response_headers)
+
+    await context.route("**/api/**", api)
+    page = await context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        await page.goto(BASE + "/admin/privacy-requests")
+        await expect(page.get_by_text("Échéance de suivi dépassée", exact=True)).to_be_visible()
+        title = await page.get_by_role("heading", level=1).bounding_box()
+        root_font_size = await page.locator("html").evaluate("html => parseFloat(getComputedStyle(html).fontSize)")
+        assert title and title["x"] >= root_font_size - 0.5, (title, root_font_size)
+        await page.get_by_role("button", name="Page suivante").click()
+        await expect(page.get_by_role("heading", name="N°21 · Accès", exact=False)).to_be_visible()
+        await expect(page.get_by_text("Échéance de suivi dépassée", exact=True)).to_have_count(0)
+        await page.get_by_label("Statut", exact=True).select_option("answered")
+        await page.get_by_label("Réponse visible par le demandeur").fill("Réponse fictive validée")
+        await page.get_by_label("Référence interne de traitement").fill("TEST-21")
+        await page.get_by_role("button", name="Enregistrer la réponse").click()
+        await expect(page.get_by_text("Réponse et trace opérateur enregistrées.")).to_be_visible()
+        await expect(page.get_by_role("heading", name="N°21 · Accès", exact=False)).to_have_count(0)
+
+        status_filter = page.get_by_label("Statut des demandes", exact=True)
+        await status_filter.select_option("answered")
+        await expect(page.get_by_text("Réponse fictive validée", exact=True)).to_be_visible()
+        await expect(page.get_by_role("button", name="Enregistrer la réponse")).to_have_count(0)
+        await status_filter.select_option("refused")
+        await expect(page.get_by_text("Refus fictif motivé", exact=True)).to_be_visible()
+        await status_filter.select_option("pending")
+        await expect(page.get_by_text("Échéance de suivi dépassée", exact=True)).to_be_visible()
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not errors, errors
+        print(f"PASS operator rights queue {width}px: deadlines, next page, response, terminal filters")
     finally:
         await context.close()
 
@@ -135,6 +227,7 @@ async def main():
         ]:
             await check_personal_rights(browser, method, {"width": width, "height": height})
         for width, height in [(1440, 1000), (390, 844)]:
+            await check_operator_history(browser, width, height)
             context = await browser.new_context(
                 viewport={"width": width, "height": height}, locale="fr-FR"
             )
@@ -506,8 +599,10 @@ async def main():
                 "kind": "switching", "scope": "workspace", "details": "",
             }
             await expect(page.get_by_role("status").filter(has_text="Demande n°13 enregistrée")).to_be_visible()
-            await page.evaluate("localStorage.removeItem('current_workspace_id'); window.dispatchEvent(new Event('workspace-changed'))")
+            async with page.expect_response("**/api/v1/subscription/current"):
+                await page.evaluate("localStorage.removeItem('current_workspace_id'); window.dispatchEvent(new Event('workspace-changed'))")
             await expect(page.get_by_role("heading", name="Restitution des données du workspace")).to_have_count(0)
+            await page.wait_for_load_state("networkidle", timeout=10000)
             await expect(page.get_by_role("link", name="Ouvrir un espace que j’administre")).to_be_visible()
             await expect(page.get_by_role("button", name="Enregistrer la demande")).to_be_enabled()
             await page.evaluate("localStorage.setItem('current_workspace_id','1'); window.dispatchEvent(new Event('workspace-changed'))")
