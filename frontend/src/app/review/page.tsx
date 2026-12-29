@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,43 +14,81 @@ type Review = {
   expires_at: string;
 };
 export default function ReviewPage() {
-  const [token, setToken] = useState(""),
-    [review, setReview] = useState<Review | null>(null),
+  const activeLink = useRef<{
+    token: string;
+    controller: AbortController;
+  } | null>(null);
+  const [review, setReview] = useState<Review | null>(null),
     [error, setError] = useState(""),
     [name, setName] = useState(""),
     [feedback, setFeedback] = useState(""),
     [busy, setBusy] = useState(false);
   useEffect(() => {
-    const t = new URLSearchParams(location.hash.slice(1)).get("token") || "";
-    setToken(t);
-    history.replaceState(null, "", location.pathname);
-    if (!t) {
-      setError(
-        "Ce lien est incomplet. Demandez un nouveau lien à votre interlocuteur.",
-      );
-      return;
+    function openLink(token: string) {
+      activeLink.current?.controller.abort();
+      activeLink.current = null;
+      setReview(null);
+      setName("");
+      setFeedback("");
+      setError("");
+      setBusy(false);
+      if (location.hash) {
+        history.replaceState(
+          history.state,
+          "",
+          location.pathname + location.search,
+        );
+      }
+      if (!token) {
+        setError(
+          "Ce lien est incomplet. Demandez un nouveau lien à votre interlocuteur.",
+        );
+        return;
+      }
+      const controller = new AbortController();
+      activeLink.current = { token, controller };
+      axios
+        .post(
+          (process.env.NEXT_PUBLIC_API_URL ?? "") + "/api/v1/review/resolve",
+          { token },
+          { signal: controller.signal },
+        )
+        .then((r) => {
+          if (!controller.signal.aborted) setReview(r.data);
+        })
+        .catch((e) => {
+          if (!controller.signal.aborted) setError(clientError(e));
+        });
     }
-    axios
-      .post(
-        (process.env.NEXT_PUBLIC_API_URL ?? "") + "/api/v1/review/resolve",
-        { token: t },
-      )
-      .then((r) => setReview(r.data))
-      .catch((e) => setError(clientError(e)));
+    const readToken = () =>
+      new URLSearchParams(location.hash.slice(1)).get("token") || "";
+    const onHashChange = () => openLink(readToken());
+    window.addEventListener("hashchange", onHashChange);
+    openLink(readToken() || activeLink.current?.token || "");
+    return () => {
+      window.removeEventListener("hashchange", onHashChange);
+      activeLink.current?.controller.abort();
+    };
   }, []);
   async function decide(decision: string) {
+    const link = activeLink.current;
+    if (!link || busy) return;
+    const { token, controller } = link;
     setBusy(true);
     setError("");
     try {
       const r = await axios.post(
         (process.env.NEXT_PUBLIC_API_URL ?? "") + "/api/v1/review/decide",
         { token, name, feedback, decision },
+        { signal: controller.signal },
       );
-      setReview((v) => (v ? { ...v, status: r.data.status } : null));
+      if (!controller.signal.aborted) {
+        setReview((v) => (v ? { ...v, status: r.data.status } : null));
+      }
     } catch (e) {
-      setError(clientError(e));
+      if (!controller.signal.aborted) setError(clientError(e));
     } finally {
-      setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
   return (
