@@ -3,10 +3,13 @@
 import hashlib
 import io
 import json
+from datetime import datetime, timedelta, timezone
 from zipfile import ZipFile
 import pytest
 from app.api.legal_contracts import DOCUMENT_KEYS
 from app.db.models.agency import Project, Client, AgencyTask
+from app.db.models.artist_snapshot import ArtistSnapshot
+from app.db.models.collections import LeadItem, LeadItemKind
 from app.db.models.legal_contract import LegalBundle, LegalAcceptance
 
 
@@ -267,17 +270,41 @@ def test_structured_credentials_are_removed_from_json_and_links():
 def test_retention_inventory_is_scoped_read_only_and_does_not_invent_a_duration(
     client, headers, actors, db_session
 ):
-    db_session.add(Client(workspace_id=actors[1][0].id, name="Own contact"))
-    db_session.add(Client(workspace_id=actors[1][1].id, name="Other contact"))
+    own, other = (workspace.id for workspace in actors[1])
+    db_session.add_all([
+        Client(workspace_id=own, name="Own contact", created_at=datetime(2026, 6, 1)),
+        Client(workspace_id=other, name="Other contact", created_at=datetime(2024, 1, 1)),
+        LeadItem(
+            workspace_id=own, title="Own lead", kind=LeadItemKind.OPPORTUNITY.value,
+            created_at=datetime(2026, 7, 1, 4, tzinfo=timezone(timedelta(hours=2))),
+        ),
+        LeadItem(
+            workspace_id=other, title="Other lead", kind=LeadItemKind.OPPORTUNITY.value,
+            created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        ),
+        ArtistSnapshot(
+            workspace_id=own, artist_name="Fixture", artist_name_normalized="fixture",
+            snapshot_date=datetime(2025, 5, 1), created_at=datetime(2026, 6, 1),
+        ),
+    ])
     db_session.commit()
-    path = f"/api/v1/privacy/retention-inventory?workspace_id={actors[1][0].id}"
+    path = f"/api/v1/privacy/retention-inventory?workspace_id={own}"
     assert client.get(path, headers=headers(1)).status_code == 403
     assert client.get(path, headers=headers(3)).status_code == 403
     response = client.get(path, headers=headers())
     assert response.status_code == 200, response.text
     assert response.json()["automatic_erasure_enabled"] is False
     assert response.headers["cache-control"] == "no-store"
+    datasets = {row["dataset"]: row for row in response.json()["datasets"]}
+    assert datasets["clients"]["count"] == 1
+    assert datasets["clients"]["oldest_record_at"] == "2026-06-01T00:00:00"
+    assert datasets["lead_items"]["count"] == 1
+    assert datasets["lead_items"]["oldest_record_at"] == "2026-07-01T02:00:00"
+    assert datasets["artist_snapshots"]["oldest_record_at"] == "2025-05-01T00:00:00"
+    assert datasets["calendar_events"]["count"] == 0
+    assert datasets["calendar_events"]["oldest_record_at"] is None
     assert db_session.query(Client).count() == 2
+    assert db_session.query(LeadItem).count() == 2
 
 
 def test_workspace_export_excludes_mixed_tenant_relations(

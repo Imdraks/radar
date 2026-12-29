@@ -11,7 +11,7 @@ import { useAuthStore } from '@/store/auth';
 import { selectedWorkspace } from '@/store/subscriptionStore';
 
 type AccountWorkspace = { id: number; name: string; can_manage_data: boolean };
-type RetentionRow = { label: string; count: number; oldest_record_at: string | null };
+type RetentionRow = { dataset: string; label: string; count: number; oldest_record_at: string | null };
 const commercialKinds = new Set(['cancellation', 'switching']);
 
 function subscribeToWorkspace(listener: () => void) {
@@ -156,7 +156,12 @@ function Content() {
       })}>Consulter l’inventaire de conservation</button>
       {inventory?.workspaceId === workspace.id && <div className="space-y-2 text-sm">
         <p>L’ancienneté seule ne suffit pas à décider d’un effacement.</p>
-        {inventory.rows.map(row => <p key={row.label}>{row.label} : {row.count} · plus ancien : {row.oldest_record_at ? new Date(row.oldest_record_at + 'Z').toLocaleDateString('fr-FR') : 'aucun'}</p>)}
+        {inventory.rows.map(row => {
+          const oldest = row.oldest_record_at
+            ? new Date(row.oldest_record_at + 'Z').toLocaleDateString('fr-FR')
+            : 'date indisponible';
+          return <p key={row.dataset}>{row.label} : {row.count}{row.count > 0 && <> · plus ancien : {oldest}</>}</p>;
+        })}
       </div>}
       <Link className="block text-sm underline" href="/settings/contracts">Contrats et réversibilité acceptés</Link>
     </section>}
