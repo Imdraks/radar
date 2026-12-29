@@ -4,9 +4,10 @@ import Script from "next/script";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import legal from "@/config/legal.json";
-import { CONSENT_VERSION, readConsent, type ConsentState } from "@/lib/consent";
+import { CONSENT_VERSION, consentExpiresAt, readConsent, type ConsentState } from "@/lib/consent";
 
 const consentKey = "cookie-consent";
+const maxTimeoutMs = 2_147_483_647;
 const configuredId = process.env.NEXT_PUBLIC_GA_ID;
 const analyticsId = configuredId && /^G-[A-Z0-9]+$/.test(configuredId) ? configuredId : null;
 
@@ -51,10 +52,46 @@ export default function CookieConsent() {
       if (event.key === consentKey || event.key === null) syncConsent();
     }
 
+    function handlePageShow(event: PageTransitionEvent) {
+      if (event.persisted) syncConsent();
+    }
+
     syncConsent();
     window.addEventListener("storage", handleStorage);
-    return () => window.removeEventListener("storage", handleStorage);
+    window.addEventListener("pageshow", handlePageShow);
+    return () => {
+      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener("pageshow", handlePageShow);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!consent) return;
+    const expiresAt = consentExpiresAt(consent.chosenAt);
+    let timer: number | undefined;
+
+    function checkExpiry() {
+      window.clearTimeout(timer);
+      const remaining = expiresAt - Date.now();
+      if (remaining > 0) {
+        // A browser timer cannot span the full six-month validity period.
+        timer = window.setTimeout(checkExpiry, Math.min(remaining, maxTimeoutMs));
+        return;
+      }
+      revokeAnalytics();
+      setConsent(null);
+      setAnalytics(false);
+      setDetails(false);
+      setVisible(true);
+    }
+
+    checkExpiry();
+    document.addEventListener("visibilitychange", checkExpiry);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", checkExpiry);
+    };
+  }, [consent]);
 
   const save = (granted: boolean) => {
     if (!granted) revokeAnalytics();
@@ -76,10 +113,10 @@ export default function CookieConsent() {
   const choiceClass="radar-button rounded-lg border border-primary/25 bg-background px-4 py-2 text-sm font-medium text-foreground hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary";
   return <>
     <ConsentAnalytics consent={consent}/>
-    {!visible ? <button type="button" onClick={()=>{setAnalytics(consent?.analytics==="granted");setVisible(true);}} className="fixed bottom-2 right-3 z-50 rounded border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-sm">Préférences cookies</button> : <aside aria-label="Choix des cookies" className="fixed bottom-0 left-0 right-0 z-[9999] p-4">
+    {!visible ? <button type="button" onClick={()=>{setAnalytics(consent?.analytics==="granted");setVisible(true);}} className="fixed bottom-2 right-3 z-50 rounded border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-sm">Préférences cookies</button> : <aside aria-label="Choix des cookies" className="fixed bottom-0 left-0 right-0 z-[9999] max-h-dvh overflow-y-auto overscroll-contain p-4">
     <div className="mx-auto max-w-2xl rounded-2xl border bg-popover p-5 text-popover-foreground shadow-xl">
       <h2 className="font-semibold">Respect de votre vie privée</h2>
-      <p className="mt-2 text-sm leading-relaxed">Le fonctionnement et la sécurité utilisent des stockages nécessaires. Avec votre accord uniquement, Google Analytics peut mesurer l’audience si ce service est activé. Refuser ne limite pas l’accès. Le choix est conservé six mois et peut être retiré à tout moment.</p>
+      <p className="mt-2 text-sm leading-relaxed">Le fonctionnement et la sécurité utilisent des stockages nécessaires. Avec votre accord uniquement, Google Analytics peut mesurer l’audience si ce service est activé. Refuser ne limite pas l’accès. Le choix est valable six mois et peut être retiré à tout moment.</p>
       <p className="mt-2 text-xs">{legal.companyName ? `Éditeur : ${legal.companyName}.` : `Entreprise prévue pour Radar : ${legal.plannedPublisherName}.`} Prestataire de mesure, si activé : Google. Aucune publicité personnalisée n’est activée par ce choix.</p>
       {details && <label className="mt-3 flex items-start gap-3 rounded-lg bg-primary/5 p-3 text-sm"><input type="checkbox" checked={analytics} onChange={e=>setAnalytics(e.target.checked)} className="mt-1"/><span>Mesure d’audience Google Analytics. Les données peuvent être pseudonymes ; elles ne sont pas présentées comme anonymes.</span></label>}
       <div className="mt-4 flex flex-wrap gap-2">
@@ -97,7 +134,8 @@ function ConsentAnalytics({ consent }: { consent: ConsentState | null }) {
   const pathname = usePathname();
   const [ready, setReady] = useState(false);
   const publicPage = pathname === "/" || pathname === "/pricing";
-  const enabled = publicPage && consent?.analytics === "granted";
+  const enabled = publicPage && consent?.analytics === "granted" &&
+    consentExpiresAt(consent.chosenAt) > Date.now();
 
   useLayoutEffect(() => setAnalyticsDisabled(!enabled), [enabled]);
 
