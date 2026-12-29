@@ -60,11 +60,19 @@ export default function CalendarPage() {
   );
 }
 
+function localCalendarDate(date: Date) {
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
 function CalendarContent() {
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
   const [selectedDate, setSelectedDate] = useState<Date>(new Date());
   const [currentMonth, setCurrentMonth] = useState(new Date());
 
@@ -89,8 +97,8 @@ function CalendarContent() {
       const endDate = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 2, 0);
       
       const params = new URLSearchParams({
-        start_date: startDate.toISOString(),
-        end_date: endDate.toISOString(),
+        start_date: `${localCalendarDate(startDate)}T00:00:00`,
+        end_date: `${localCalendarDate(endDate)}T23:59:59.999999`,
       });
       
       const [eventsRes, projectsRes] = await Promise.all([
@@ -119,9 +127,18 @@ function CalendarContent() {
     fetchData();
   }, [currentMonth]);
 
+  const openEventForm = () => {
+    setCreateError('');
+    setNewEvent((event) => ({ ...event, start: `${localCalendarDate(selectedDate)}T09:00` }));
+    setShowAddModal(true);
+  };
+
   const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+    if (creating) return;
+    setCreating(true);
+    setCreateError('');
+
     try {
       const token = localStorage.getItem('access_token');
       const response = await workspaceFetch('/api/v1/agency/calendar', {
@@ -133,18 +150,21 @@ function CalendarContent() {
         body: JSON.stringify({
           ...newEvent,
           project_id: newEvent.project_id ? parseInt(newEvent.project_id) : null,
-          start: newEvent.start || selectedDate.toISOString(),
           end: newEvent.end || null,
         }),
       });
       
-      if (response.ok) {
-        setShowAddModal(false);
-        setNewEvent({ title: '', project_id: '', type: 'other', start: '', end: '', all_day: false, location: '', notes: '' });
-        await fetchData();
-      }
+      if (!response.ok) throw new Error(`Calendar creation failed with HTTP ${response.status}`);
+
+      setSelectedDate(new Date(newEvent.start));
+      setCurrentMonth(new Date(newEvent.start));
+      setShowAddModal(false);
+      setNewEvent({ title: '', project_id: '', type: 'other', start: '', end: '', all_day: false, location: '', notes: '' });
     } catch (err) {
       console.error('Failed to create event:', err);
+      setCreateError('Impossible de créer l’événement. Réessayez.');
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -260,15 +280,15 @@ function CalendarContent() {
   }
 
   return (
-    <div className="p-6 h-full flex flex-col">
+    <div className="p-4 sm:p-6 flex flex-col">
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <div>
           <h1 className="text-[28px] font-semibold tracking-tight text-foreground">Calendrier</h1>
-          <p className="text-gray-600">{events.length} événements ce mois</p>
+          <p className="text-gray-600">{events.filter((event) => isCurrentMonth(new Date(event.start))).length} événements ce mois</p>
         </div>
         <button
-          onClick={() => setShowAddModal(true)}
+          onClick={openEventForm}
           className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
         >
           <Plus className="h-4 w-4" />
@@ -276,9 +296,9 @@ function CalendarContent() {
         </button>
       </div>
 
-      <div className="flex-1 flex gap-6 overflow-hidden">
+      <div className="flex flex-col gap-6 lg:flex-row">
         {/* Calendar Grid */}
-        <div className="flex-1 bg-white rounded-xl border border-gray-100 p-4">
+        <div className="min-w-0 flex-1 bg-white rounded-xl border border-gray-100 p-4">
           {/* Month Navigation */}
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-lg font-semibold text-gray-900">
@@ -325,6 +345,8 @@ function CalendarContent() {
                 <button
                   key={i}
                   onClick={() => setSelectedDate(date)}
+                  aria-label={formatDate(date)}
+                  aria-pressed={isSelected(date)}
                   className={`
                     aspect-square p-1 rounded-lg text-sm transition-colors relative
                     ${isCurrentMonth(date) ? 'text-gray-900' : 'text-gray-400'}
@@ -350,7 +372,7 @@ function CalendarContent() {
         </div>
 
         {/* Selected Day Events */}
-        <div className="w-80 bg-white rounded-xl border border-gray-100 p-4 overflow-hidden flex flex-col">
+        <div className="w-full lg:w-80 lg:shrink-0 bg-white rounded-xl border border-gray-100 p-4 flex flex-col">
           <h3 className="font-semibold text-gray-900 mb-4">
             {formatDate(selectedDate)}
           </h3>
@@ -374,9 +396,10 @@ function CalendarContent() {
                     </div>
                     <button
                       onClick={() => handleDeleteEvent(event.id)}
-                      className="p-1 hover:bg-gray-200 rounded opacity-0 group-hover:opacity-100 transition-opacity"
+                      aria-label={`Supprimer ${event.title}`}
+                      className="inline-flex h-9 w-9 items-center justify-center rounded hover:bg-gray-200"
                     >
-                      <X className="h-3 w-3 text-gray-400" />
+                      <X className="h-4 w-4 text-gray-600" />
                     </button>
                   </div>
                   
@@ -406,13 +429,7 @@ function CalendarContent() {
           </div>
           
           <button
-            onClick={() => {
-              setNewEvent({
-                ...newEvent,
-                start: selectedDate.toISOString().split('T')[0] + 'T09:00',
-              });
-              setShowAddModal(true);
-            }}
+            onClick={openEventForm}
             className="mt-4 w-full py-2 text-sm text-purple-600 bg-purple-50 rounded-lg hover:bg-purple-100 transition-colors flex items-center justify-center gap-1"
           >
             <Plus className="h-4 w-4" />
@@ -424,11 +441,13 @@ function CalendarContent() {
       {/* Add Event Modal */}
       {showAddModal && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="calendar-event-title"
+            className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4 max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between p-4 border-b border-gray-200">
-              <h2 className="text-lg font-semibold">Nouvel événement</h2>
+              <h2 id="calendar-event-title" className="text-lg font-semibold">Nouvel événement</h2>
               <button
                 onClick={() => setShowAddModal(false)}
+                aria-label="Fermer"
                 className="p-1 hover:bg-gray-100 rounded"
               >
                 <X className="h-5 w-5" />
@@ -450,7 +469,7 @@ function CalendarContent() {
                 />
               </div>
               
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
                     Type
@@ -487,7 +506,7 @@ function CalendarContent() {
                 </div>
               </div>
               
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
                     Date/heure début *
@@ -553,7 +572,8 @@ function CalendarContent() {
                 />
               </div>
               
-              <div className="flex justify-end gap-3 pt-4 border-t border-gray-200">
+              {createError && <p role="alert" className="text-sm text-red-700">{createError}</p>}
+              <div className="flex flex-wrap justify-end gap-3 pt-4 border-t border-gray-200">
                 <button
                   type="button"
                   onClick={() => setShowAddModal(false)}
@@ -563,7 +583,8 @@ function CalendarContent() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
+                  disabled={creating}
+                  className="px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90 disabled:opacity-50"
                 >
                   Créer l'événement
                 </button>

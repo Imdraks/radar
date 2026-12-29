@@ -354,11 +354,10 @@
       "excluded_columns": []
     },
     "calendar_events": {
-      "parents": [
-        "project_id"
-      ],
+      "direct": true,
       "columns": [
         "id",
+        "workspace_id",
         "project_id",
         "title",
         "type",

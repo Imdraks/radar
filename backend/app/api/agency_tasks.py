@@ -4,8 +4,8 @@ Agency Cockpit V2 API - Tasks, Assets, Calendar
 from datetime import datetime, timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.orm import Session
-from sqlalchemy import func, and_
+from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import func, and_, or_
 
 from app.db.session import get_db
 from app.db.models.agency import (
@@ -586,6 +586,51 @@ async def delete_asset(
 # CALENDAR
 # ============================================================================
 
+def _calendar_projects(db: Session, workspace_id: int):
+    return db.query(Project).join(Client).filter(
+        Client.workspace_id == workspace_id,
+        or_(Project.workspace_id == workspace_id, Project.workspace_id.is_(None)),
+    )
+
+
+def _calendar_events(db: Session, workspace_id: int):
+    return db.query(CalendarEvent).options(
+        joinedload(CalendarEvent.project).joinedload(Project.client)
+    ).filter(
+        CalendarEvent.workspace_id == workspace_id,
+        or_(
+            CalendarEvent.project_id.is_(None),
+            CalendarEvent.project_id.in_(_calendar_projects(db, workspace_id).with_entities(Project.id)),
+        ),
+    )
+
+
+def _calendar_event_or_404(db: Session, workspace_id: int, event_id: int) -> CalendarEvent:
+    event = _calendar_events(db, workspace_id).filter(CalendarEvent.id == event_id).first()
+    if not event:
+        raise HTTPException(status_code=404, detail="Event not found")
+    return event
+
+
+def _calendar_response(event: CalendarEvent) -> CalendarEventResponse:
+    project = event.project
+    return CalendarEventResponse(
+        id=event.id,
+        project_id=event.project_id,
+        title=event.title,
+        type=CalendarEventTypeEnum(event.type.value) if event.type else CalendarEventTypeEnum.OTHER,
+        start=event.start,
+        end=event.end,
+        all_day=event.all_day or False,
+        location=event.location,
+        notes=event.notes,
+        created_at=event.created_at,
+        updated_at=event.updated_at,
+        project_name=project.name if project else None,
+        client_name=project.client.name if project and project.client else None,
+    )
+
+
 @router.get("/calendar", response_model=List[CalendarEventResponse])
 async def list_calendar_events(
     start_date: Optional[datetime] = Query(None),
@@ -596,8 +641,7 @@ async def list_calendar_events(
     current_user: User = Depends(require_workspace_member)
 ):
     """Liste des événements du calendrier du workspace"""
-    ws_id = _get_ws_id(current_user, db)
-    query = db.query(CalendarEvent).join(Project).join(Client).filter(Client.workspace_id == ws_id)
+    query = _calendar_events(db, current_user.workspace_id)
     
     if start_date:
         query = query.filter(CalendarEvent.start >= start_date)
@@ -608,27 +652,7 @@ async def list_calendar_events(
     if event_type:
         query = query.filter(CalendarEvent.type == event_type)
     
-    events = query.order_by(CalendarEvent.start.asc()).all()
-    
-    result = []
-    for event in events:
-        result.append(CalendarEventResponse(
-            id=event.id,
-            project_id=event.project_id,
-            title=event.title,
-            type=CalendarEventTypeEnum(event.type.value) if event.type else CalendarEventTypeEnum.OTHER,
-            start=event.start,
-            end=event.end,
-            all_day=event.all_day or False,
-            location=event.location,
-            notes=event.notes,
-            created_at=event.created_at,
-            updated_at=event.updated_at,
-            project_name=event.project.name if event.project else None,
-            client_name=event.project.client.name if event.project and event.project.client else None
-        ))
-    
-    return result
+    return [_calendar_response(event) for event in query.order_by(CalendarEvent.start.asc())]
 
 
 @router.post("/calendar", response_model=CalendarEventResponse)
@@ -638,16 +662,14 @@ async def create_calendar_event(
     current_user: User = Depends(require_workspace_member)
 ):
     """Créer un événement"""
-    ws_id = _get_ws_id(current_user, db)
-    if event_in.project_id:
-        project = db.query(Project).join(Client).filter(
-            Project.id == event_in.project_id,
-            Client.workspace_id == ws_id
-        ).first()
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
-    
+    ws_id = current_user.workspace_id
+    if event_in.project_id is not None and not _calendar_projects(db, ws_id).filter(
+        Project.id == event_in.project_id
+    ).first():
+        raise HTTPException(status_code=404, detail="Project not found")
+
     event = CalendarEvent(
+        workspace_id=ws_id,
         project_id=event_in.project_id,
         title=event_in.title,
         type=event_in.type.value if event_in.type else CalendarEventType.OTHER,
@@ -661,21 +683,7 @@ async def create_calendar_event(
     db.commit()
     db.refresh(event)
     
-    return CalendarEventResponse(
-        id=event.id,
-        project_id=event.project_id,
-        title=event.title,
-        type=CalendarEventTypeEnum(event.type.value) if event.type else CalendarEventTypeEnum.OTHER,
-        start=event.start,
-        end=event.end,
-        all_day=event.all_day or False,
-        location=event.location,
-        notes=event.notes,
-        created_at=event.created_at,
-        updated_at=event.updated_at,
-        project_name=event.project.name if event.project else None,
-        client_name=event.project.client.name if event.project and event.project.client else None
-    )
+    return _calendar_response(event)
 
 
 @router.get("/calendar/{event_id}", response_model=CalendarEventResponse)
@@ -685,29 +693,7 @@ async def get_calendar_event(
     current_user: User = Depends(require_workspace_member)
 ):
     """Détails d'un événement"""
-    ws_id = _get_ws_id(current_user, db)
-    event = db.query(CalendarEvent).join(Project).join(Client).filter(
-        CalendarEvent.id == event_id,
-        Client.workspace_id == ws_id
-    ).first()
-    if not event:
-        raise HTTPException(status_code=404, detail="Event not found")
-    
-    return CalendarEventResponse(
-        id=event.id,
-        project_id=event.project_id,
-        title=event.title,
-        type=CalendarEventTypeEnum(event.type.value) if event.type else CalendarEventTypeEnum.OTHER,
-        start=event.start,
-        end=event.end,
-        all_day=event.all_day or False,
-        location=event.location,
-        notes=event.notes,
-        created_at=event.created_at,
-        updated_at=event.updated_at,
-        project_name=event.project.name if event.project else None,
-        client_name=event.project.client.name if event.project and event.project.client else None
-    )
+    return _calendar_response(_calendar_event_or_404(db, current_user.workspace_id, event_id))
 
 
 @router.put("/calendar/{event_id}", response_model=CalendarEventResponse)
@@ -718,15 +704,12 @@ async def update_calendar_event(
     current_user: User = Depends(require_workspace_member)
 ):
     """Mettre à jour un événement"""
-    ws_id = _get_ws_id(current_user, db)
-    event = db.query(CalendarEvent).join(Project).join(Client).filter(
-        CalendarEvent.id == event_id,
-        Client.workspace_id == ws_id
-    ).first()
-    if not event:
-        raise HTTPException(status_code=404, detail="Event not found")
-    
+    ws_id = current_user.workspace_id
+    event = _calendar_event_or_404(db, ws_id, event_id)
+
     if event_in.project_id is not None:
+        if not _calendar_projects(db, ws_id).filter(Project.id == event_in.project_id).first():
+            raise HTTPException(status_code=404, detail="Project not found")
         event.project_id = event_in.project_id
     if event_in.title is not None:
         event.title = event_in.title
@@ -746,7 +729,7 @@ async def update_calendar_event(
     db.commit()
     db.refresh(event)
     
-    return await get_calendar_event(event_id, db, current_user)
+    return _calendar_response(event)
 
 
 @router.delete("/calendar/{event_id}")
@@ -756,13 +739,7 @@ async def delete_calendar_event(
     current_user: User = Depends(require_workspace_member)
 ):
     """Supprimer un événement"""
-    ws_id = _get_ws_id(current_user, db)
-    event = db.query(CalendarEvent).join(Project).join(Client).filter(
-        CalendarEvent.id == event_id,
-        Client.workspace_id == ws_id
-    ).first()
-    if not event:
-        raise HTTPException(status_code=404, detail="Event not found")
+    event = _calendar_event_or_404(db, current_user.workspace_id, event_id)
     
     db.delete(event)
     db.commit()

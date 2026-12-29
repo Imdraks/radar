@@ -120,6 +120,16 @@ def ownership_scopes(workspace_id):
                         ),
                     ),
                 )
+            if name == "calendar_events":
+                result = and_(
+                    result,
+                    or_(
+                        table.c.project_id.is_(None),
+                        table.c.project_id.in_(
+                            select(tables["projects"].c.id).where(owned("projects"))
+                        ),
+                    ),
+                )
         else:
             checks, present = [], []
             for key in policy["parents"]:

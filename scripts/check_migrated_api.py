@@ -94,6 +94,26 @@ def run(engine):
                 ).status_code
                 == 200
             )
+            calendar = "/api/v1/agency/calendar"
+            for project_id in (None, project.json()["id"]):
+                created = client.post(
+                    calendar,
+                    headers=headers,
+                    json={
+                        "title": "TEST migrated calendar event",
+                        "start": "2027-06-01T09:00:00",
+                        "project_id": project_id,
+                    },
+                )
+                assert created.status_code == 200, created.text
+                calendar_id = created.json()["id"]
+                events = client.get(calendar, headers=headers)
+                assert events.status_code == 200
+                assert [(event["id"], event["project_id"]) for event in events.json()] == [
+                    (calendar_id, project_id),
+                ]
+                assert client.delete(f"{calendar}/{calendar_id}", headers=headers).status_code == 200
+
             event = client.post(
                 "/api/v1/events",
                 headers=headers,
@@ -140,7 +160,8 @@ def run(engine):
             assert paid.status_code == 200, paid.text
             assert client.get(path + "/pdf", headers=headers).status_code == 200
             print(
-                "PASS migrated API: real login, project/detail, event, invoice issue/payment/PDF, forbidden transition",
+                "PASS migrated API: real login, project/detail, calendar with and without project, "
+                "event, invoice issue/payment/PDF, forbidden transition",
                 flush=True,
             )
     finally:
