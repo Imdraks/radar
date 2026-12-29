@@ -4,7 +4,7 @@ import { Suspense, useEffect, useState, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { CheckCircle, AlertCircle } from 'lucide-react';
 import { RadarSpinner } from '@/components/ui/radar-loader';
-import { loginDestination } from '@/lib/login-destination';
+import { consumeSsoPrivacyIntent, loginDestination, privacyIntentQuery } from '@/lib/login-destination';
 import { useAuthStore } from "@/store/auth";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -16,12 +16,15 @@ function AuthCallbackContent() {
   const [status, setStatus] = useState<"loading" | "success" | "error">("loading");
   const [message, setMessage] = useState("Connexion en cours...");
   const [isNewUser, setIsNewUser] = useState(false);
+  const [privacyRequested, setPrivacyRequested] = useState(false);
   const processed = useRef(false);
 
   useEffect(() => {
     if (processed.current) return;
     processed.current = true;
     const processCallback = async () => {
+      const resumePrivacy = consumeSsoPrivacyIntent();
+      setPrivacyRequested(resumePrivacy);
       const fragment = new URLSearchParams(window.location.hash.slice(1));
       const accessToken = fragment.get("access_token") || searchParams.get("access_token");
       const refreshToken = fragment.get("refresh_token") || searchParams.get("refresh_token");
@@ -48,7 +51,7 @@ function AuthCallbackContent() {
         setStatus("success");
         setMessage(isNew ? "Compte créé avec succès !" : "Connexion réussie !");
 
-        const redirectPath = loginDestination(useAuthStore.getState().user);
+        const redirectPath = loginDestination(useAuthStore.getState().user, resumePrivacy);
 
         // Redirect after a short delay
         setTimeout(() => {
@@ -94,14 +97,14 @@ function AuthCallbackContent() {
         <CardContent>
           {status === "error" && (
             <div className="flex flex-col gap-3">
-              <Button onClick={() => router.push("/login")} className="w-full">
+              <Button onClick={() => router.push('/login' + (privacyRequested ? privacyIntentQuery : ''))} className="w-full">
                 Retour à la connexion
               </Button>
             </div>
           )}
           {status === "success" && (
             <p className="text-center text-sm text-muted-foreground">
-              Redirection vers le dashboard...
+              Redirection en cours…
             </p>
           )}
         </CardContent>

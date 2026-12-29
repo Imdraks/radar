@@ -1,5 +1,7 @@
 """Collaborator selection is an entry preference, never a workspace permission."""
 
+from app.db.models.workspace import WorkspaceMember, WorkspaceRole
+
 
 def test_only_platform_admin_can_set_collaborator_mode(
     client, headers, actors, db_session
@@ -51,6 +53,28 @@ def test_collaborator_workspaces_are_still_membership_scoped(
         == 403
     )
     assert client.get("/api/v1/auth/account/workspaces").status_code == 401
+
+
+def test_account_workspace_data_capability_follows_workspace_membership(
+    client, headers, actors, db_session
+):
+    users, workspaces = actors
+    own, other = workspaces
+    db_session.add(WorkspaceMember(workspace_id=other.id, user_id=users[3].id, role=WorkspaceRole.ADMIN))
+    db_session.commit()
+    path = "/api/v1/auth/account/workspaces"
+
+    def capabilities(actor):
+        response = client.get(path, headers=headers(actor))
+        assert response.status_code == 200
+        return {row["id"]: row["can_manage_data"] for row in response.json()}
+
+    assert capabilities(0) == {own.id: True}
+    assert capabilities(2) == {}
+    assert capabilities(3) == {own.id: False, other.id: True}
+    other.is_suspended = True
+    db_session.commit()
+    assert capabilities(3) == {own.id: False, other.id: False}
 
 
 def test_global_user_management_is_platform_only_and_reactivation_never_revives_sessions(

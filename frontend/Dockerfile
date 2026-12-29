@@ -16,8 +16,10 @@ RUN npm ci --no-audit --no-fund
 # Copy source code
 COPY . .
 
-# Build the application
-RUN npm run build
+# Next.js bundles this optional public measurement ID at build time.
+ARG NEXT_PUBLIC_GA_ID=
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN NEXT_PUBLIC_GA_ID="$NEXT_PUBLIC_GA_ID" npm run build
 
 # Production stage
 FROM node:24-alpine AS runner

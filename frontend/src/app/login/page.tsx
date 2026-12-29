@@ -11,7 +11,7 @@ import Link from "next/link";
 import { RadarLogo, RadarMark, RadarField } from "@/components/brand/RadarBrand";
 import { MfaChallenge, mfaError } from '@/components/auth/MfaChallenge';
 import { authApi } from '@/lib/api';
-import { loginDestination } from '@/lib/login-destination';
+import { consumeSsoPrivacyIntent, loginDestination, privacyIntentQuery, rememberSsoPrivacyIntent, requestsPrivacy } from '@/lib/login-destination';
 import { useAuthStore } from "@/store/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -65,6 +65,9 @@ function LoginContent() {
   const [checkingSetup, setCheckingSetup] = useState(true);
   const [ssoLoading, setSsoLoading] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
+  const [ssoPrivacyRequested, setSsoPrivacyRequested] = useState(false);
+  const explicitPrivacyRequest = requestsPrivacy(searchParams);
+  const privacyRequested = explicitPrivacyRequest || ssoPrivacyRequested;
 
   // Wait for mount before checking env
   useEffect(() => {
@@ -79,19 +82,22 @@ function LoginContent() {
     const token = fragment.get('mfa_token');
     if (!token) return;
     ssoMfaRef.current = true;
-    window.history.replaceState(null, '', window.location.pathname);
+    const restoredPrivacyRequest = consumeSsoPrivacyIntent();
+    const resumePrivacy = explicitPrivacyRequest || restoredPrivacyRequest;
+    setSsoPrivacyRequested(restoredPrivacyRequest);
+    window.history.replaceState(null, '', window.location.pathname + (resumePrivacy ? privacyIntentQuery : ''));
     localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token');
     authApi.mfaTrustedComplete(token).then(async result => {
       if (result.trusted) {
         await useAuthStore.getState().setTokens(result.access_token, result.refresh_token);
         ssoMfaRef.current = false;
-        router.replace(loginDestination(useAuthStore.getState().user));
+        router.replace(loginDestination(useAuthStore.getState().user, resumePrivacy));
         return;
       }
       const options = await authApi.mfaOptions(token);
       setPending2FA({ tempToken: token, methods: options.methods, destinations: options.destinations || {} });
     }).catch(error => { setError(mfaError(error)); ssoMfaRef.current = false; });
-  }, [setPending2FA, router]);
+  }, [explicitPrivacyRequest, setPending2FA, router]);
 
   const {
     register,
@@ -116,9 +122,9 @@ function LoginContent() {
   // Auto-redirect if already authenticated
   useEffect(() => {
     if (!authLoading && isAuthenticated && !pending2FA && !ssoMfaRef.current) {
-      router.replace(loginDestination(useAuthStore.getState().user));
+      router.replace(loginDestination(useAuthStore.getState().user, privacyRequested));
     }
-  }, [authLoading, isAuthenticated, pending2FA, router]);
+  }, [authLoading, isAuthenticated, pending2FA, privacyRequested, router]);
 
   // Pre-fill email if remembered
   useEffect(() => {
@@ -158,6 +164,7 @@ function LoginContent() {
     const ssoMessage = searchParams.get("message");
     
     if (ssoError) {
+      if (consumeSsoPrivacyIntent()) setSsoPrivacyRequested(true);
       if (ssoError === "access_denied" && ssoMessage) {
         setError(decodeURIComponent(ssoMessage));
       } else {
@@ -174,6 +181,7 @@ function LoginContent() {
     try {
       const response = await api.get(`/auth/sso/${provider}/init`);
       // Redirect to OAuth provider
+      rememberSsoPrivacyIntent(privacyRequested);
       window.location.href = response.data.auth_url;
     } catch (err) {
       setError(`Erreur lors de l'initialisation de ${provider}`);
@@ -194,7 +202,7 @@ function LoginContent() {
         return;
       }
       
-      router.push(loginDestination(useAuthStore.getState().user));
+      router.push(loginDestination(useAuthStore.getState().user, privacyRequested));
     } catch (err: unknown) {
       const error = err as { response?: { data?: { detail?: string | object } } };
       const detail = error?.response?.data?.detail;
@@ -255,7 +263,7 @@ function LoginContent() {
               allowTrust onBack={handleBack} onVerify={async (method, code, trustDevice) => {
                 await complete2FA(method, code, trustDevice);
                 ssoMfaRef.current = false;
-                router.push(loginDestination(useAuthStore.getState().user));
+                router.push(loginDestination(useAuthStore.getState().user, privacyRequested));
               }} />
           ) : (
             <>

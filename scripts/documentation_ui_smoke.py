@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright
@@ -19,7 +20,7 @@ async def main():
     module = (ROOT / 'frontend/src/content/documentation.ts').as_uri()
     output = subprocess.run(['node', '--experimental-strip-types', '--input-type=module', '-e',
                              f'import {{ documentation }} from {json.dumps(module)}; console.log(JSON.stringify(documentation));'],
-                            capture_output=True, text=True, check=True)
+                            capture_output=True, encoding='utf-8', check=True)
     articles = json.loads(output.stdout)
     slugs = {article['slug'] for article in articles}
     assert len(slugs) == len(articles)
@@ -96,10 +97,21 @@ async def main():
             if width == 1440:
                 for article in articles:
                     await visit('/doc/' + article['slug'])
-                    assert await page.get_by_role('heading', name=article['title'], exact=True).count() == 1
+                    assert await page.get_by_role('heading', name=article['title'], exact=True).count() == 1, article['slug']
                 response = await page.goto(BASE + '/doc/guide-inexistant-test', wait_until='networkidle')
                 assert response.status == 404, response.status
-                await page.get_by_role('heading', name='Ce guide n’existe pas.', exact=True).wait_for()
+                error_heading = re.compile('Ce guide n’existe pas|Page introuvable')
+                await page.get_by_role('heading', name=error_heading).wait_for()
+                await page.get_by_role('link', name='Retour à la documentation', exact=True).wait_for()
+                no_js = await browser.new_context(java_script_enabled=False)
+                try:
+                    error_page = await no_js.new_page()
+                    response = await error_page.goto(BASE + '/doc/guide-inexistant-test')
+                    assert response.status == 404, response.status
+                    await error_page.get_by_role('heading', name=error_heading).wait_for()
+                    await error_page.get_by_role('link', name='Retour à la documentation', exact=True).wait_for()
+                finally:
+                    await no_js.close()
                 sitemap = await context.request.get(BASE + '/sitemap.xml')
                 sitemap_text = await sitemap.text()
                 for path in ['/mcp', '/doc', *['/doc/' + article['slug'] for article in articles]]:

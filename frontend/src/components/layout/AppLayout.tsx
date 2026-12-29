@@ -20,6 +20,7 @@ import { NavigationIcon } from './navigation-icons';
 import { RadarLogo } from '@/components/brand/RadarBrand';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { LegacyToolNotice } from '@/components/product/LegacyTools';
+import { privacySettingsPath } from '@/lib/login-destination';
 
 function SidebarHint({ label, compact, children }: { label: string; compact: boolean; children: React.ReactElement }) {
   if (!compact) return children;
@@ -28,6 +29,7 @@ function SidebarHint({ label, compact, children }: { label: string; compact: boo
 
 function AppLayoutInner({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const requiresWorkspaceSubscription = pathname !== privacySettingsPath;
   const { user, logout } = useAuthStore();
   const { navigation, subscription, isLoading, error, fetchSubscription, setAdmin } = useSubscriptionStore();
   const [open, setOpen] = useState(false);
@@ -109,8 +111,8 @@ function AppLayoutInner({ children }: { children: React.ReactNode }) {
         </div>
         <div className="flex shrink-0 items-center gap-0.5 sm:gap-1"><BackgroundTasksIndicator /><NotificationCenter /><Button asChild variant="ghost" size="icon"><Link href="/doc" aria-label="Documentation Radar" title="Documentation Radar"><BookOpen size={19} /></Link></Button><OnboardingTrigger /><GlobalSearch /><ThemeToggle /><Link href="/settings" aria-label="Paramètres du compte" className="ml-1 hidden h-8 w-8 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary sm:flex">{initials}</Link></div>
       </header>
-      <main id="radar-main" tabIndex={-1} aria-busy={!subscriptionRequested || isLoading} className="radar-content mx-auto max-w-[1520px] px-4 py-6 pb-28 outline-none sm:px-8 sm:py-8 lg:px-10 lg:pb-10">
-        {isLoading ? <div className="flex justify-center rounded-2xl border bg-card px-6 py-12"><RadarLoader label="Chargement de votre espace…" /></div> : error ? <div role="alert" className="rounded-2xl border bg-card p-6"><p>{error}</p><Link href="/account/workspaces" className="mt-4 mr-4 inline-block text-sm text-primary underline">Choisir un autre espace</Link><Button onClick={() => fetchSubscription(selectedWorkspace())} variant="outline" className="mt-4">Réessayer</Button></div> : <RouteGuard pathname={pathname}>
+      <main id="radar-main" tabIndex={-1} aria-busy={requiresWorkspaceSubscription && (!subscriptionRequested || isLoading)} className="radar-content mx-auto max-w-[1520px] px-4 py-6 pb-28 outline-none sm:px-8 sm:py-8 lg:px-10 lg:pb-10">
+        {requiresWorkspaceSubscription && isLoading ? <div className="flex justify-center rounded-2xl border bg-card px-6 py-12"><RadarLoader label="Chargement de votre espace…" /></div> : requiresWorkspaceSubscription && error ? <div role="alert" className="rounded-2xl border bg-card p-6"><p>{error}</p><Link href="/account/workspaces" className="mt-4 mr-4 inline-block text-sm text-primary underline">Choisir un autre espace</Link><Button onClick={() => fetchSubscription(selectedWorkspace())} variant="outline" className="mt-4">Réessayer</Button></div> : <RouteGuard pathname={pathname}>
           {(activeItem?.context_links?.length || 0) > 1 && <nav aria-label={`Parcours ${activeItem?.label}`} className="mb-7 flex flex-wrap gap-1.5 rounded-2xl border bg-card p-1.5">{activeItem?.context_links?.map(link => <Link key={link.path} href={link.path} aria-current={activeContext?.path === link.path ? 'page' : undefined} className={`flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${activeContext?.path === link.path ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-secondary'}`}><NavigationIcon name={link.icon} className="h-4 w-4" />{link.label}</Link>)}</nav>}
           <LegacyToolNotice pathname={pathname} />{children}
         </RouteGuard>}

@@ -13,7 +13,7 @@ Ces procédures ne constituent pas une restauration de l’ancien serveur, dont 
 
 `RADAR_DEPLOY_DIR`, `RADAR_BACKUP_DIR`, `RADAR_DEPLOY_LOG` et `RADAR_DEPLOY_REF` permettent de choisir les chemins et la référence Git approuvée ; les défauts restent `/opt/radar`, `/opt/backups/radar` et `main`. Le script ne pousse jamais de code. Utiliser une référence revue, pas une branche mouvante non contrôlée.
 
-`deploy.sh --full` et `--quick` réalisent tous deux les étapes indispensables : configuration vérifiée, PostgreSQL/Redis démarrés, sauvegarde si base non vide, checkout propre, contrôle commercial, images reconstruites, migration via la nouvelle image, services et readiness. Aucun stash automatique, aucune copie d’exemple de secrets, aucun faux succès après un processus échoué. Les ports internes sont vérifiés dans les conteneurs, pas sur des ports hôte non publiés.
+`deploy.sh --full` et `--quick` contrôlent la configuration et récupèrent le commit demandé. Le script exécute le contrôle commercial et lit la configuration légale de ce commit avant de démarrer PostgreSQL et Redis, de créer une sauvegarde ou de changer le checkout. Après un contrôle réussi, il sauvegarde la base si elle contient des données, puis reconstruit les images du même commit, exécute les migrations et vérifie l’état des services. Il interrompt la livraison si le checkout contient des modifications locales. Les ports internes sont vérifiés dans les conteneurs.
 
 La readiness contrôle base, révision Alembic, historique artiste, Redis, frontend et consommateurs de toutes les files routées. Elle ne prouve pas qu’un fournisseur externe répond correctement. Configurer également une vérification HTTPS extérieure et des alertes d’exploitation.
 
@@ -37,7 +37,11 @@ Les quatre files `celery,dossier_builder_gpt,web_enrichment,ingestion_standard` 
 
 YouTube/OAuth/messagerie et autres intégrations nécessitent vrais comptes et clés de recette dans le gestionnaire de secrets. Aucun paiement ni succès fournisseur n’est simulé en production. L’enregistrement de paiements reste une déclaration humaine. Le connecteur de facturation électronique est une interface de transport non configurée, sans transmission réelle ; ne pas annoncer une conformité réglementaire à partir d’un PDF.
 
-Le suivi navigateur est désactivé si `NEXT_PUBLIC_GA_ID` n’est pas configuré à la construction. Si activé, son script ne charge qu’après acceptation analytics ; GTM et son iframe ont été retirés. Le refus initial et le retrait ne doivent pas déclencher de requêtes analytiques. Les tokens SSE passent par Authorization et les WebSockets par sous-protocoles, jamais dans la query string ; le proxy ne journalise plus les arguments ni les referers.
+Le suivi navigateur reste désactivé tant que `NEXT_PUBLIC_GA_ID` n’est pas configuré à la construction. Radar charge la balise après accord sur l’accueil public et la page des offres, puis envoie des vues sans paramètres d’URL. Avant d’activer l’identifiant de production, désactiver la mesure améliorée et la détection des changements d’historique dans la propriété GA4, vérifier ses réglages de conservation et de partage, puis contrôler le réseau avant choix, après refus, après accord, lors du passage dans l’espace connecté et après retrait dans plusieurs onglets. Les tests navigateur utilisent un identifiant fictif et interceptent la balise.
+
+Une fois la propriété validée, renseigner son identifiant public dans `NEXT_PUBLIC_GA_ID` dans le fichier `.env` du checkout de livraison. Avec `docker-compose.prod.yml`, `deploy.sh` transmet cet identifiant à la construction du frontend. Une valeur vide désactive la mesure. Si l’instance utilise un autre manifeste Compose, vérifier que le service `frontend` reprend le même argument de construction.
+
+Les tokens SSE passent par Authorization et les WebSockets par sous-protocoles, jamais dans la query string ; le proxy ne journalise plus les arguments ni les referers.
 
 ## Recette de la bêta publique B2B
 

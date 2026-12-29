@@ -4,6 +4,7 @@ import { RadarLoader } from '@/components/ui/radar-loader';
 import { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { useAuthStore } from "@/store/auth";
+import { loginDestination, privacyIntentQuery, privacySettingsPath, requestsPrivacy } from '@/lib/login-destination';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -30,9 +31,11 @@ export function ProtectedRoute({ children, requiredRoles }: ProtectedRouteProps)
     
     // Redirect to login if not authenticated
     if (!isLoading && !isAuthenticated) {
-      router.push("/login");
+      const privacyRequested = pathname === privacySettingsPath ||
+        (pathname === '/account/setup' && requestsPrivacy(new URLSearchParams(window.location.search)));
+      router.push('/login' + (privacyRequested ? privacyIntentQuery : ''));
     }
-  }, [mounted, isLoading, isAuthenticated, router]);
+  }, [mounted, isLoading, isAuthenticated, pathname, router]);
 
   // Redirect based on role
   useEffect(() => {
@@ -41,7 +44,7 @@ export function ProtectedRoute({ children, requiredRoles }: ProtectedRouteProps)
     const isAdmin = user.is_superuser === true;
 
     if ((user.must_change_password || user.security_setup_pending) && pathname !== '/account/setup') {
-      router.replace('/account/setup');
+      router.replace(loginDestination(user, pathname === privacySettingsPath));
       return;
     }
 

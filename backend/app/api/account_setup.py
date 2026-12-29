@@ -3,12 +3,12 @@
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.db import get_db
 from app.db.models.user import User
-from app.db.models.workspace import Workspace, WorkspaceMember
+from app.db.models.workspace import Workspace, WorkspaceMember, WorkspaceRole
 from app.core import mfa
 from app.core.activity_logger import ActivityLogger
 
@@ -49,14 +49,23 @@ def complete(
 def workspaces(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if user.must_change_password:
         raise HTTPException(403, "PASSWORD_CHANGE_REQUIRED")
-    # A membership subquery avoids DISTINCT across PostgreSQL JSON columns.
-    memberships = db.query(WorkspaceMember.workspace_id).filter(
-        WorkspaceMember.user_id == user.id
-    )
     rows = (
-        db.query(Workspace)
-        .filter(or_(Workspace.owner_user_id == user.id, Workspace.id.in_(memberships)))
+        db.query(Workspace, WorkspaceMember.role)
+        .outerjoin(
+            WorkspaceMember,
+            and_(WorkspaceMember.workspace_id == Workspace.id, WorkspaceMember.user_id == user.id),
+        )
+        .filter(or_(Workspace.owner_user_id == user.id, WorkspaceMember.user_id == user.id))
         .order_by(Workspace.name, Workspace.id)
         .all()
     )
-    return [dict(id=ws.id, name=ws.name, is_suspended=ws.is_suspended) for ws in rows]
+    return [
+        {
+            "id": workspace.id,
+            "name": workspace.name,
+            "is_suspended": workspace.is_suspended,
+            "can_manage_data": not workspace.is_suspended
+            and (workspace.owner_user_id == user.id or role == WorkspaceRole.ADMIN),
+        }
+        for workspace, role in rows
+    ]

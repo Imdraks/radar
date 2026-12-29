@@ -1,11 +1,13 @@
-"""A fresh visitor and a refusing visitor must never load third-party analytics."""
+"""Exercise cookie choices in local Chromium with an intercepted Google tag."""
 
 import asyncio
 import os
+from datetime import datetime, timezone
 from urllib.parse import urlparse
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 BASE = os.getenv("RADAR_UI_BASE_URL", "http://localhost:3000")
+ANALYTICS_ID = os.getenv("RADAR_TEST_ANALYTICS_ID")
 if urlparse(BASE).hostname not in {"localhost", "127.0.0.1"}:
     raise RuntimeError("Local test only")
 
@@ -20,22 +22,127 @@ async def main():
 
         async def intercept(route):
             requests.append(route.request.url)
-            await route.abort()
+            await route.fulfill(content_type="text/javascript", body="/* Local analytics fixture */")
 
         await context.route("https://www.googletagmanager.com/**", intercept)
         page = await context.new_page()
-        await page.goto(BASE + "/login", wait_until="networkidle")
+        await page.goto(BASE + "/?consent_test=private-query", wait_until="networkidle")
         await page.get_by_role("button", name="Tout refuser", exact=True).wait_for()
         assert not requests, "Analytics loaded before a choice"
         await page.get_by_role("button", name="Tout refuser", exact=True).click()
         await page.reload(wait_until="networkidle")
         assert not requests, "Analytics loaded after refusal"
         await page.get_by_role("button", name="Préférences cookies", exact=True).click()
-        await page.get_by_role("button", name="Tout refuser", exact=True).wait_for()
+        await page.get_by_role("button", name="Personnaliser", exact=True).click()
+        choice = page.get_by_role("checkbox", name="Mesure d’audience Google Analytics", exact=False)
+        await expect(choice).not_to_be_checked()
         print(
             "PASS consent: no analytics before choice/after refusal; preferences can reopen",
             flush=True,
         )
+
+        if ANALYTICS_ID:
+            await choice.check()
+            await page.get_by_role("button", name="Enregistrer mes choix", exact=True).click()
+            await page.wait_for_function(
+                "window.dataLayer?.some(entry => entry[1] === 'page_view')"
+            )
+            assert requests == [f"https://www.googletagmanager.com/gtag/js?id={ANALYTICS_ID}"]
+            assert await page.evaluate(
+                "window.dataLayer.find(entry => entry[1] === 'page_view')[2].page_location"
+            ) == BASE + "/"
+
+            private_page = await context.new_page()
+            await private_page.goto(BASE + "/login?consent_test=private-query", wait_until="networkidle")
+            assert len(requests) == 1, "Analytics loaded on an authentication page"
+            await private_page.close()
+
+            disabled_property = f"ga-disable-{ANALYTICS_ID}"
+            await page.get_by_role("link", name="Accéder à mon espace", exact=True).click()
+            await page.wait_for_url("**/login")
+            await page.wait_for_function("key => window[key] === true", arg=disabled_property)
+            assert await page.evaluate(
+                "window.dataLayer.filter(entry => entry[1] === 'page_view').length"
+            ) == 1, "Client navigation into login emitted a page view"
+
+            second = await context.new_page()
+            await second.goto(BASE + "/pricing", wait_until="networkidle")
+            await second.wait_for_function(
+                "window.dataLayer?.some(entry => entry[1] === 'page_view')"
+            )
+            assert await second.evaluate("key => window[key]", disabled_property) is False
+            await context.add_cookies([
+                {"name": "_ga", "value": "fixture", "url": BASE},
+                {"name": "radar_test_essential", "value": "fixture", "url": BASE},
+            ])
+
+            await page.get_by_role("button", name="Préférences cookies", exact=True).click()
+            await page.get_by_role("button", name="Tout refuser", exact=True).click()
+            for open_page in (page, second):
+                await open_page.wait_for_function("key => window[key] === true", arg=disabled_property)
+            cookies = {cookie["name"] for cookie in await context.cookies()}
+            assert "_ga" not in cookies and "radar_test_essential" in cookies
+            await second.reload(wait_until="networkidle")
+            assert len(requests) == 2, "Analytics loaded again after withdrawal"
+            print("PASS consent: public opt-in, no query or login tracking, withdrawal across tabs", flush=True)
+
+            expiry_context = await browser.new_context()
+            await expiry_context.route("https://www.googletagmanager.com/**", intercept)
+            expiry_page = await expiry_context.new_page()
+            await expiry_page.clock.install(time=datetime(2027, 6, 30, 18, 59, tzinfo=timezone.utc))
+            await expiry_page.goto(BASE + "/", wait_until="networkidle")
+            await expiry_page.get_by_role("button", name="Tout accepter", exact=True).click()
+            await expiry_page.wait_for_function(
+                "window.dataLayer?.some(entry => entry[1] === 'page_view')"
+            )
+            await expiry_page.evaluate("""() => {
+                const choice = JSON.parse(localStorage.getItem('cookie-consent'));
+                choice.chosenAt = '2026-12-31T19:00:00Z';
+                localStorage.setItem('cookie-consent', JSON.stringify(choice));
+            }""")
+            await expiry_page.reload(wait_until="networkidle")
+            await expiry_page.wait_for_function(
+                "window.dataLayer?.some(entry => entry[1] === 'page_view')"
+            )
+            await expiry_context.add_cookies([
+                {"name": "_ga", "value": "fixture", "url": BASE},
+                {"name": "radar_test_essential", "value": "fixture", "url": BASE},
+            ])
+
+            await expiry_page.clock.fast_forward(30_000)
+            assert await expiry_page.evaluate("key => window[key]", disabled_property) is False
+            await expiry_page.clock.fast_forward(40_000)
+            await expect(expiry_page.get_by_role("button", name="Tout refuser", exact=True)).to_be_visible()
+            assert await expiry_page.evaluate("key => window[key]", disabled_property) is True
+            cookies = {cookie["name"] for cookie in await expiry_context.cookies()}
+            assert "_ga" not in cookies and "radar_test_essential" in cookies
+            await expiry_context.close()
+            print("PASS consent: expiry stops analytics in a tab left open", flush=True)
+        else:
+            await choice.check()
+            await page.get_by_role("button", name="Enregistrer mes choix", exact=True).click()
+            await page.reload(wait_until="networkidle")
+            await page.get_by_role("button", name="Préférences cookies", exact=True).wait_for()
+            assert not requests, "Analytics loaded without a configured measurement ID"
+            print("PASS consent: acceptance with no measurement ID does not load analytics", flush=True)
+
+        mobile = await browser.new_context(
+            viewport={"width": 320, "height": 360}, is_mobile=True, has_touch=True
+        )
+        await mobile.route("https://www.googletagmanager.com/**", intercept)
+        request_count = len(requests)
+        short_page = await mobile.new_page()
+        await short_page.goto(BASE + "/", wait_until="networkidle")
+        heading = short_page.get_by_role("heading", name="Respect de votre vie privée", exact=True)
+        await expect(heading).to_be_in_viewport(ratio=1)
+        await short_page.get_by_role("button", name="Personnaliser", exact=True).tap()
+        await expect(heading).to_be_in_viewport(ratio=1)
+        await short_page.get_by_role("button", name="Tout refuser", exact=True).tap()
+        await expect(heading).to_be_hidden()
+        assert len(requests) == request_count, "Analytics loaded in the mobile refusal flow"
+        await mobile.close()
+        print("PASS consent: notice and refusal accessible on a short mobile viewport", flush=True)
+
         await browser.close()
 
 

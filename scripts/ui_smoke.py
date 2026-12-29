@@ -66,6 +66,8 @@ async def main():
      data=[{**vars(c),'included_packs':[v.value for v in c.included_packs],'included_addons':[],'available_features':sorted(f.value for f in get_plan_features(Plan(c.name))),'is_current':False,'is_recommended':False} for c in PLAN_CONFIGS.values()]
     elif path.endswith('/agency/dashboard'):
      data={'todos':[],'todos_count':0,'urgencies':[],'urgencies_count':0,'business':[],'business_count':0,'active_projects':0,'pending_validations':0,'hot_leads':0 if plan=='business' else None,'monthly_revenue':0 if plan=='business' else None}
+    elif path.endswith('/auth/account/workspaces'):
+     data=[{'id':1,'name':'TEST — Atelier communication','can_manage_data':True,'is_suspended':False}]
     elif path.endswith('/workspaces'):
      data={'items':[{'id':1,'name':'TEST — Atelier communication','role':'admin','members_count':1}]}
     elif path.endswith('/inbox'):

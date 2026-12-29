@@ -116,6 +116,7 @@ services:
       dockerfile: Dockerfile
       args:
         - NEXT_PUBLIC_API_URL=
+        - NEXT_PUBLIC_GA_ID=${NEXT_PUBLIC_GA_ID:-}
     container_name: radar_frontend_prod
     environment:
       - NEXT_PUBLIC_API_URL=

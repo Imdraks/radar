@@ -11,6 +11,7 @@ import dynamic from "next/dynamic";
 import { MotionConfig } from "framer-motion";
 import { SiteMotion } from "@/components/ui/site-motion";
 import { usePathname } from "next/navigation";
+import { privacySettingsPath } from '@/lib/login-destination';
 
 const PUBLIC_PATHS = new Set([
   '/', '/pricing', '/contact', '/mcp', '/legal', '/privacy', '/terms',
@@ -38,7 +39,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
   // after it has consumed and removed its URL fragment would lose the grant.
   const externalReview = pathname === '/review';
   const queryUserId = externalReview ? 'external-review' : userId;
-  const queryWorkspaceId = externalReview ? undefined : workspaceId;
+  // Privacy is account-scoped unless the user explicitly selected a workspace.
+  const queryWorkspaceId = externalReview ? undefined : pathname === privacySettingsPath ? selectedWorkspaceId : workspaceId;
   const queryClient = useMemo(
     () =>
       new QueryClient({
