@@ -91,6 +91,8 @@ jobs:
           if-no-files-found: ignore
   frontend:
     runs-on: ubuntu-latest
+    env:
+      RADAR_TEST_ANALYTICS_ID: G-RADARQATEST
     defaults:
       run:
         working-directory: frontend
@@ -108,10 +110,8 @@ jobs:
       - run: node ../scripts/contact-submission.test.mjs
       - run: node ../scripts/mascot-expressions.test.mjs
       - run: npm run type-check
-      - run: npm run build
-        env:
-          NEXT_TELEMETRY_DISABLED: '1'
-          NEXT_PUBLIC_GA_ID: G-RADARQATEST
+      - name: Build frontend deployment image with a test analytics ID
+        run: docker build --build-arg "NEXT_PUBLIC_GA_ID=$RADAR_TEST_ANALYTICS_ID" --tag radar-frontend-qa .
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -119,13 +119,14 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - name: Browser regression (explicit API fixtures)
         run: |
-          npm run start -- --hostname 127.0.0.1 --port 3000 > /tmp/radar-ui-server.log 2>&1 &
-          server_pid=$!
-          trap 'kill "$server_pid"' EXIT
+          docker run --detach --rm --name radar-frontend-qa \
+            --publish 127.0.0.1:3000:3000 radar-frontend-qa
+          trap 'docker logs radar-frontend-qa; docker stop radar-frontend-qa' EXIT
           for attempt in {1..30}; do
             if curl -fsS http://127.0.0.1:3000/login >/dev/null; then break; fi
             sleep 1
           done
+          curl -fsS http://127.0.0.1:3000/login >/dev/null
           python ../scripts/brand_ui_smoke.py
           python ../scripts/motion_ui_smoke.py
           python ../scripts/route_transition_ui_smoke.py
@@ -150,7 +151,6 @@ jobs:
         env:
           TESTING: 'true'
           RADAR_UI_BASE_URL: http://127.0.0.1:3000
-          RADAR_TEST_ANALYTICS_ID: G-RADARQATEST
   migration-history:
     name: Historical migration chain
     runs-on: ubuntu-latest

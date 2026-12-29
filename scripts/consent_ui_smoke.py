@@ -118,6 +118,13 @@ async def main():
             assert "_ga" not in cookies and "radar_test_essential" in cookies
             await expiry_context.close()
             print("PASS consent: expiry stops analytics in a tab left open", flush=True)
+        else:
+            await choice.check()
+            await page.get_by_role("button", name="Enregistrer mes choix", exact=True).click()
+            await page.reload(wait_until="networkidle")
+            await page.get_by_role("button", name="Préférences cookies", exact=True).wait_for()
+            assert not requests, "Analytics loaded without a configured measurement ID"
+            print("PASS consent: acceptance with no measurement ID does not load analytics", flush=True)
 
         mobile = await browser.new_context(
             viewport={"width": 320, "height": 360}, is_mobile=True, has_touch=True

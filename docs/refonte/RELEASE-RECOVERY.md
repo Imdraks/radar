@@ -39,6 +39,8 @@ YouTube/OAuth/messagerie et autres intégrations nécessitent vrais comptes et c
 
 Le suivi navigateur reste désactivé tant que `NEXT_PUBLIC_GA_ID` n’est pas configuré à la construction. Radar charge la balise après accord sur l’accueil public et la page des offres, puis envoie des vues sans paramètres d’URL. Avant d’activer l’identifiant de production, désactiver la mesure améliorée et la détection des changements d’historique dans la propriété GA4, vérifier ses réglages de conservation et de partage, puis contrôler le réseau avant choix, après refus, après accord, lors du passage dans l’espace connecté et après retrait dans plusieurs onglets. Les tests navigateur utilisent un identifiant fictif et interceptent la balise.
 
+Une fois la propriété validée, passer son identifiant public à `docker compose build --build-arg NEXT_PUBLIC_GA_ID="$NEXT_PUBLIC_GA_ID" frontend` avec les fichiers Compose de l’instance. Démarrer ensuite le frontend avec `docker compose up -d --no-deps --no-build frontend` pour utiliser cette image. Une construction ordinaire laisse l’identifiant vide. Une variable dans l’environnement du conteneur après sa construction ne change pas le JavaScript déjà compilé.
+
 Les tokens SSE passent par Authorization et les WebSockets par sous-protocoles, jamais dans la query string ; le proxy ne journalise plus les arguments ni les referers.
 
 ## Recette de la bêta publique B2B
