@@ -509,15 +509,37 @@ def get_comments_count(
 favorites_router = APIRouter(prefix="/favorites", tags=["favorites"])
 
 
+def add_favorites(db: Session, workspace_id: int, user_id: int, opportunity_ids: list[int]) -> int:
+    # Older databases can lack the favorites unique constraint.
+    db.query(User.id).filter_by(id=user_id).with_for_update().one()
+    existing = db.query(Favorite).filter(
+        Favorite.user_id == user_id, Favorite.opportunity_id.in_(opportunity_ids)
+    ).all()
+    existing_ids = {favorite.opportunity_id for favorite in existing}
+    for favorite in existing:
+        favorite.workspace_id = workspace_id
+    missing = set(opportunity_ids) - existing_ids
+    db.add_all(
+        Favorite(workspace_id=workspace_id, user_id=user_id, opportunity_id=lead_id)
+        for lead_id in missing
+    )
+    return len(missing)
+
+
+def workspace_favorites(db: Session, user_id: int):
+    return db.query(Favorite).join(Opportunity, Opportunity.id == Favorite.opportunity_id).filter(
+        Favorite.user_id == user_id,
+        Opportunity.workspace_id == db.info["workspace_id"],
+    )
+
+
 @favorites_router.get("")
 def get_favorites(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> List[int]:
     """Get all favorite opportunity IDs for current user"""
-    favorites = db.query(Favorite.opportunity_id).filter(
-        Favorite.user_id == current_user.id
-    ).all()
+    favorites = workspace_favorites(db, current_user.id).with_entities(Favorite.opportunity_id).distinct().all()
     
     return [f[0] for f in favorites]
 
@@ -529,27 +551,17 @@ def add_favorite(
     current_user: User = Depends(get_current_user),
 ) -> Dict[str, str]:
     """Add an opportunity to favorites"""
-    opportunity = db.query(Opportunity).filter(Opportunity.id == opportunity_id).first()
+    workspace_id = db.info["workspace_id"]
+    opportunity = db.query(Opportunity.id).filter_by(
+        id=opportunity_id, workspace_id=workspace_id
+    ).first()
     if not opportunity:
         raise HTTPException(status_code=404, detail="Opportunity not found")
     
-    existing = db.query(Favorite).filter(
-        Favorite.user_id == current_user.id,
-        Favorite.opportunity_id == opportunity_id
-    ).first()
-    
-    if existing:
-        return {"status": "already_favorited"}
-    
-    favorite = Favorite(
-        user_id=current_user.id,
-        opportunity_id=opportunity_id,
-        workspace_id=db.info["workspace_id"],
-    )
-    db.add(favorite)
+    added = add_favorites(db, workspace_id, current_user.id, [opportunity_id])
     db.commit()
     
-    return {"status": "added"}
+    return {"status": "added" if added else "already_favorited"}
 
 
 @favorites_router.delete("/{opportunity_id}")
@@ -559,15 +571,14 @@ def remove_favorite(
     current_user: User = Depends(get_current_user),
 ) -> Dict[str, str]:
     """Remove an opportunity from favorites"""
-    favorite = db.query(Favorite).filter(
-        Favorite.user_id == current_user.id,
-        Favorite.opportunity_id == opportunity_id
-    ).first()
+    db.query(User.id).filter_by(id=current_user.id).with_for_update().one()
+    favorites = workspace_favorites(db, current_user.id).filter(Favorite.opportunity_id == opportunity_id).all()
     
-    if not favorite:
+    if not favorites:
         return {"status": "not_found"}
     
-    db.delete(favorite)
+    for favorite in favorites:
+        db.delete(favorite)
     db.commit()
     
     return {"status": "removed"}
@@ -580,9 +591,6 @@ def check_favorite(
     current_user: User = Depends(get_current_user),
 ) -> Dict[str, bool]:
     """Check if an opportunity is favorited"""
-    exists = db.query(Favorite).filter(
-        Favorite.user_id == current_user.id,
-        Favorite.opportunity_id == opportunity_id
-    ).first() is not None
+    exists = workspace_favorites(db, current_user.id).filter(Favorite.opportunity_id == opportunity_id).first() is not None
     
     return {"is_favorite": exists}

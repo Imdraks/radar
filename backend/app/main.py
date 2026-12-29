@@ -33,6 +33,7 @@ from app.api import (
     dashboard_router,
 )
 from app.api.predictions import router as predictions_router, reports_router
+from app.api.opportunities import export_router as opportunity_export_router
 from app.api.artist_history import router as artist_history_router
 from app.api.artist_predictions import router as artist_predictions_router
 from app.api.enrichment import router as enrichment_router
@@ -294,6 +295,7 @@ app.include_router(mfa_router, prefix="/api/v1")
 app.include_router(passwords_router, prefix="/api/v1")
 app.include_router(login_sessions_router, prefix="/api/v1")
 app.include_router(opportunities_router, dependencies=[Depends(get_current_workspace), Depends(require_feature(Feature.LEADS)), Depends(require_workspace_write)], prefix="/api/v1")  # Legacy /opportunities
+app.include_router(opportunity_export_router, dependencies=[Depends(get_current_workspace), Depends(require_feature(Feature.LEADS))], prefix="/api/v1")
 # Static /sources/health must precede dynamic /sources/{source_id}.
 app.include_router(source_health_router, dependencies=[Depends(get_current_platform_admin)], prefix="/api/v1", tags=["Source Health"])
 app.include_router(sources_router, dependencies=[Depends(get_current_platform_admin)], prefix="/api/v1")

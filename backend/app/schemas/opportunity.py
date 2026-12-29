@@ -5,7 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 from app.db.models.opportunity import (
     SourceType, OpportunityCategory, OpportunityStatus, TaskStatus
@@ -79,13 +79,33 @@ class OpportunityResponse(OpportunityBase):
         from_attributes = True
 
 
+class OpportunityLabel(BaseModel):
+    id: int
+    name: str
+
+
+class OpportunityListItem(OpportunityResponse):
+    tags: List[OpportunityLabel] = Field(default_factory=list)
+
+
 class OpportunityListResponse(BaseModel):
     """Paginated opportunity list response"""
-    items: List[OpportunityResponse]
+    items: List[OpportunityListItem]
     total: int
     page: int
     size: int
     pages: int
+
+
+class OpportunitySelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    ids: List[PositiveInt] = Field(min_length=1, max_length=1000)
+
+
+class OpportunityBulkUpdate(OpportunitySelection):
+    status: Optional[OpportunityStatus] = None
+    tag_name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    favorite: bool = False
 
 
 class OpportunityFilters(BaseModel):
