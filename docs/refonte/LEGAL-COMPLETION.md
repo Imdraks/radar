@@ -30,7 +30,7 @@ Une instruction PostgreSQL fournit les jeux exportés dans un même instantané.
 
 Les originaux Drive et autres binaires externes, les données historiques sans attribution et certaines données globales nécessitent toujours une restitution assistée. Le manifeste l'indique. Cette archive ne constitue donc ni une sauvegarde PostgreSQL ni la preuve d'une réversibilité Data Act exhaustive. Tester un transfert complet incluant les originaux et la réception chez le destinataire avant engagement.
 
-L'inventaire de conservation fournit volumes et ancienneté de certaines catégories. Il ne décide pas qu'un ancien enregistrement est effaçable et n'active aucune purge. Les durées, points de départ, exceptions, sauvegardes et opérations effectives restent à définir et exécuter sous responsabilité identifiée. La page `/retention`, les projets et la procédure opérateur distinguent ces obligations.
+L'inventaire de conservation fournit les volumes et l'ancienneté des enregistrements du workspace, notamment les clients et leads, les agendas, la production, les documents et contacts collectés, les observations artistiques, la facturation, les membres et les preuves contractuelles. Il ne décide pas qu'un ancien enregistrement est effaçable et n'active aucune purge. Les durées, points de départ, exceptions, sauvegardes et opérations effectives restent à définir et exécuter sous responsabilité identifiée. La page `/retention`, les projets et la procédure opérateur distinguent ces obligations.
 
 ### Avoir total et transmission électronique
 

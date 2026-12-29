@@ -1,6 +1,6 @@
 """Rights remain available independently of the workspace subscription."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 from typing import Literal, Optional
 from dateutil.relativedelta import relativedelta
@@ -320,18 +320,55 @@ def retention_inventory(workspace_id: int, db: Session = Depends(get_db), user=D
     from sqlalchemy import select, literal, func, union_all
     workspace = require_workspace_admin(db, user, workspace_id)
     scopes = ownership_scopes(workspace.id)
-    categories = {'projects':'Projets', 'billing_clients':'Contacts de facturation', 'invoices':'Factures',
-                  'quotes':'Devis', 'discovery_artists':'Artistes', 'artist_snapshots':'Observations artistiques',
-                  'workspace_members':'Membres', 'legal_acceptances':'Preuves contractuelles'}
+    categories = {
+        "projects": ("Projets", "created_at"),
+        "billing_clients": ("Contacts de facturation", "created_at"),
+        "invoices": ("Factures", "created_at"),
+        "quotes": ("Devis", "created_at"),
+        "discovery_artists": ("Artistes", "created_at"),
+        "artist_snapshots": ("Observations artistiques", "snapshot_date"),
+        "workspace_members": ("Membres", "created_at"),
+        "legal_acceptances": ("Preuves contractuelles", "accepted_at"),
+        "clients": ("Clients du CRM", "created_at"),
+        "deals": ("Dossiers CRM", "created_at"),
+        "lead_items": ("Leads", "created_at"),
+        "opportunities": ("Opportunités enregistrées", "created_at"),
+        "calendar_events": ("Événements agenda", "created_at"),
+        "artist_events": ("Événements artistes", "created_at"),
+        "agency_tasks": ("Tâches", "created_at"),
+        "deliverables": ("Livrables", "created_at"),
+        "assets": ("Ressources de projet", "created_at"),
+        "documents": ("Documents collectés", "fetched_at"),
+        "contacts": ("Contacts collectés", "first_seen_at"),
+        "discovery_snapshots": ("Observations Discovery", "fetched_at"),
+        "workspace_invites": ("Invitations", "created_at"),
+    }
     queries = []
-    for name in categories:
+    for name, (_, date_name) in categories.items():
         table = Base.metadata.tables[name]
-        date_col = table.c.get('created_at')
-        if date_col is None: date_col = table.c.get('accepted_at')
-        queries.append(select(literal(name).label('dataset'), func.count().label('rows'),
-                             func.min(date_col).label('oldest')).select_from(table).where(scopes[name]))
+        date_col = table.c[date_name]
+        oldest = func.min(date_col)
+        if date_col.type.timezone:
+            oldest = func.timezone("UTC", oldest)
+        queries.append(
+            select(literal(name), func.count(), oldest).select_from(table).where(scopes[name])
+        )
     rows = db.execute(union_all(*queries)).all()
-    return {'workspace_id':workspace.id, 'automatic_erasure_enabled':False,
-            'policy_status':'Les durées et exceptions doivent être définies dans la version contractuelle publiée ; aucune durée n’est inventée ici.',
-            'datasets':[{'dataset':name,'label':categories[name],'count':count,'oldest_record_at':oldest} for name,count,oldest in rows],
-            'notice':'Un enregistrement ancien n’est pas automatiquement effaçable. Examiner finalité, fin de contrat, obligations légales, litiges et sauvegardes avant toute action.'}
+    datasets = {}
+    for name, count, oldest in rows:
+        # Older PostgreSQL schemas can return an offset for the union.
+        if oldest is not None and oldest.tzinfo is not None:
+            oldest = oldest.astimezone(timezone.utc).replace(tzinfo=None)
+        datasets[name] = {
+            "dataset": name,
+            "label": categories[name][0],
+            "count": count,
+            "oldest_record_at": oldest,
+        }
+    return {
+        "workspace_id": workspace.id,
+        "automatic_erasure_enabled": False,
+        "policy_status": "Les durées et exceptions doivent être définies dans la version contractuelle publiée ; aucune durée n’est inventée ici.",
+        "datasets": [datasets[name] for name in categories],
+        "notice": "Un enregistrement ancien n’est pas automatiquement effaçable. Examiner finalité, fin de contrat, obligations légales, litiges et sauvegardes avant toute action.",
+    }
