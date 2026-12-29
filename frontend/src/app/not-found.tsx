@@ -15,12 +15,15 @@ export default function NotFound() {
             La page que vous recherchez n'existe pas ou a été déplacée.
           </p>
         </div>
-        <Link 
-          href="/dashboard" 
+        <Link
+          href="/"
           className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors"
         >
           <Home className="w-4 h-4" />
-          Retour au tableau de bord
+          Retour à l’accueil
+        </Link>
+        <Link href="/doc" className="text-primary underline underline-offset-4">
+          Retour à la documentation
         </Link>
       </div>
     </div>

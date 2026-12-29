@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, Info } from 'lucide-react';
 import { documentation, documentationUpdated, docSectionId, getDocArticle } from '@/content/documentation';
 
 type Props = { params: Promise<{ slug: string }> };
+export const dynamicParams = false;
 export function generateStaticParams() { return documentation.map(({ slug }) => ({ slug })); }
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const article = getDocArticle((await params).slug);
