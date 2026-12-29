@@ -5,9 +5,26 @@ umask 077
 DEPLOY_DIR="${RADAR_DEPLOY_DIR:-/opt/radar}"
 BACKUP_DIR="${RADAR_BACKUP_DIR:-/opt/backups/radar}"
 COMPOSE_FILE="${RADAR_COMPOSE_FILE:-docker-compose.prod.yml}"
+DEPLOY_PROFILE="${RADAR_DEPLOY_PROFILE:-standard}"
 LOG_FILE="${RADAR_DEPLOY_LOG:-/var/log/radar-deploy.log}"
 
-compose() { docker compose --project-directory "$DEPLOY_DIR" -f "$DEPLOY_DIR/$COMPOSE_FILE" "$@"; }
+compose() {
+    case "$DEPLOY_PROFILE" in
+        standard)
+            docker compose --project-directory "$DEPLOY_DIR" -f "$DEPLOY_DIR/$COMPOSE_FILE" "$@"
+            ;;
+        ovh)
+            docker compose --project-directory "$DEPLOY_DIR" --project-name radar \
+                -f "$DEPLOY_DIR/compose.server.yml" \
+                -f "$DEPLOY_DIR/compose.mcp.yml" \
+                -f "$DEPLOY_DIR/ops/security/compose.security.yml" "$@"
+            ;;
+        *)
+            echo 'Profil de déploiement inconnu.' >&2
+            return 2
+            ;;
+    esac
+}
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG_FILE"; }
 spinner() {
     local pid=$1 message=$2 result=0
@@ -20,13 +37,29 @@ spinner() {
     fi
 }
 pre_flight_check() {
-    command -v docker >/dev/null
-    docker compose version >/dev/null
-    test -d "$DEPLOY_DIR/.git"
+    command -v docker >/dev/null || return
+    docker compose version >/dev/null || return
+    test -d "$DEPLOY_DIR/.git" || return
     test -f "$DEPLOY_DIR/.env" || { echo 'Configuration .env requise ; aucun exemple ne sera activé automatiquement.' >&2; return 1; }
-    compose config --quiet
+    compose config --quiet || return
+    if [[ "$DEPLOY_PROFILE" == ovh ]]; then
+        local services service
+        services=$(compose config --services) || return
+        for service in postgres redis backend frontend worker scheduler mcp; do
+            if ! grep -Fxq -- "$service" <<< "$services"; then
+                printf 'Service manquant dans la configuration OVH : %s\n' "$service" >&2
+                return 1
+            fi
+        done
+    fi
 }
-start_database() { compose up -d --wait --wait-timeout 90 postgres redis; }
+start_database() {
+    if [[ "$DEPLOY_PROFILE" == ovh ]]; then
+        compose up -d --no-recreate --wait --wait-timeout 90 postgres redis
+    else
+        compose up -d --wait --wait-timeout 90 postgres redis
+    fi
+}
 create_backup() {
     local backup_certificate="${RADAR_BACKUP_CERTIFICATE:-/etc/radar/backup-recipient.pem}"
     test -f "$backup_certificate" || { echo 'Certificat public de sauvegarde requis ; aucune sauvegarde non chiffrée ne sera conservée.' >&2; return 1; }
@@ -60,11 +93,19 @@ create_backup() {
     log "Sauvegarde vérifiée : $archive. Une restauration isolée reste requise."
 }
 check_clean_checkout() {
-    local changes
-    changes=$(git -C "$DEPLOY_DIR" status --porcelain) || return
-    test -z "$changes" || {
-        echo 'Modifications locales : déploiement interrompu, aucun stash automatique.' >&2; return 1;
-    }
+    local changes change
+    changes=$(git -C "$DEPLOY_DIR" status --porcelain --untracked-files=normal) || return
+    while IFS= read -r change; do
+        case "$DEPLOY_PROFILE:$change" in
+            standard:|ovh:) ;;
+            'ovh:?? .env.mcp'|'ovh:?? .public-pages-backups/'|'ovh:?? chatgpt-connector/'|\
+            'ovh:?? compose.mcp.yml'|'ovh:?? compose.server.yml') ;;
+            *)
+                echo 'Modifications locales : déploiement interrompu, aucun stash automatique.' >&2
+                return 1
+                ;;
+        esac
+    done <<< "$changes"
 }
 resolve_approved_release() (
     check_clean_checkout || return
@@ -90,16 +131,31 @@ resolve_approved_release() (
     python3 "$staging/scripts/check_release.py" >&2 || return
     printf '%s\n' "$candidate"
 )
-build_images() { compose build; }
+build_images() {
+    if [[ "$DEPLOY_PROFILE" == ovh ]]; then
+        # Compose resolves the optional analytics ID from the same project .env.
+        printf '%s\n' 'services:' '  frontend:' '    build:' '      args:' \
+            '        NEXT_PUBLIC_GA_ID: "${NEXT_PUBLIC_GA_ID:-}"' \
+            | compose -f - build backend frontend
+    else
+        compose build
+    fi
+}
 run_migrations() {
     # Uses the newly built image, never the old running backend image.
     compose run --rm --no-deps backend alembic upgrade head
 }
-deploy_services() { compose up -d --remove-orphans; }
+deploy_services() {
+    if [[ "$DEPLOY_PROFILE" == ovh ]]; then
+        compose up -d --no-build --no-deps backend worker scheduler frontend
+    else
+        compose up -d --remove-orphans
+    fi
+}
 health_check() {
     # All checks are internal: the production stack does not publish 8000/3000.
-    compose exec -T backend python -m app.cli.check_runtime
-    compose exec -T frontend node -e 'fetch("http://127.0.0.1:3000/login").then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))'
+    compose exec -T backend python -m app.cli.check_runtime || return
+    compose exec -T frontend node -e 'fetch("http://127.0.0.1:3000/login").then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))' || return
     # Verify workers really consume all declared queues, without logging payloads.
     compose exec -T worker python -m app.cli.check_queues
 }
@@ -117,7 +173,7 @@ release() {
     existing=$(compose exec -T postgres sh -ec 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema = '\''public'\'' AND table_type = '\''BASE TABLE'\''"')
     if [ "$existing" != '0' ]; then create_backup; fi
     check_clean_checkout || return
-    git -C "$DEPLOY_DIR" checkout --detach "$candidate" || return
+    git -C "$DEPLOY_DIR" checkout --no-overwrite-ignore --detach "$candidate" || return
     build_images
     run_migrations
     deploy_services
@@ -132,12 +188,13 @@ release() {
 main() {
     case "${1:---help}" in
         --full|--quick) release ;;
+        --check) pre_flight_check && resolve_approved_release ;;
         --backup) pre_flight_check; create_backup ;;
         --rollback) rollback ;;
         --status) compose ps ;;
         --logs) compose logs --tail 100 -f ;;
-        --help|-h) printf '%s\n' 'Usage: deploy.sh --full|--quick|--backup|--status|--logs|--rollback' 'Les deux modes de livraison reconstruisent et migrent ; aucun raccourci de sécurité.' ;;
+        --help|-h) printf '%s\n' 'Usage: deploy.sh --check|--full|--quick|--backup|--status|--logs|--rollback' 'Les deux modes de livraison reconstruisent et migrent ; aucun raccourci de sécurité.' ;;
         *) echo 'Option inconnue' >&2; return 2 ;;
     esac
 }
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
+if [[ "${BASH_SOURCE[0]:-$0}" == "$0" ]]; then main "$@"; fi

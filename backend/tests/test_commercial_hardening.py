@@ -217,6 +217,84 @@ def test_deploy_propagates_background_failure():
     assert r.returncode == 23 and "✓" not in r.stdout
 
 
+def test_deploy_script_accepts_stdin_entry_point():
+    result = run_deploy_script('bash -s -- --help < "$1"')
+    assert result.returncode == 0, result.stderr
+    assert "Usage: deploy.sh --check|--full" in result.stdout
+
+
+def test_ovh_deploy_changes_only_application_services(tmp_path):
+    env = {**os.environ, "RADAR_DEPLOY_DIR": tmp_path.as_posix(), "RADAR_DEPLOY_PROFILE": "ovh"}
+    result = run_deploy_script(
+        '''source "$1"
+        docker() {
+            printf '%s\n' "$*"
+            if [[ "$*" == *"build backend frontend" ]]; then cat; fi
+        }
+        start_database
+        build_images
+        deploy_services''',
+        env,
+    )
+    assert result.returncode == 0, result.stderr
+    expected_prefix = (
+        f"compose --project-directory {tmp_path.as_posix()} --project-name radar"
+        f" -f {tmp_path.as_posix()}/compose.server.yml"
+        f" -f {tmp_path.as_posix()}/compose.mcp.yml"
+        f" -f {tmp_path.as_posix()}/ops/security/compose.security.yml"
+    )
+    commands = [line for line in result.stdout.splitlines() if line.startswith("compose ")]
+    assert commands == [
+        expected_prefix + " up -d --no-recreate --wait --wait-timeout 90 postgres redis",
+        expected_prefix + " -f - build backend frontend",
+        expected_prefix + " up -d --no-build --no-deps backend worker scheduler frontend",
+    ]
+    assert 'NEXT_PUBLIC_GA_ID: "${NEXT_PUBLIC_GA_ID:-}"' in result.stdout
+
+
+def test_ovh_deploy_preserves_only_known_untracked_files(tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    (tmp_path / "source.txt").write_text("approved", encoding="utf-8")
+    git("add", "source.txt")
+    git("-c", "user.name=Radar QA", "-c", "user.email=qa@radar.invalid", "commit", "-qm", "base")
+    for path in (
+        ".env.mcp", "compose.mcp.yml", "compose.server.yml",
+        ".public-pages-backups/fixture", "chatgpt-connector/Dockerfile",
+    ):
+        local = tmp_path / path
+        local.parent.mkdir(exist_ok=True)
+        local.write_text("local fixture", encoding="utf-8")
+    env = {**os.environ, "RADAR_DEPLOY_DIR": tmp_path.as_posix(), "RADAR_DEPLOY_PROFILE": "ovh"}
+    check = 'source "$1"; check_clean_checkout'
+    assert run_deploy_script(check, env).returncode == 0
+    assert run_deploy_script(check, {**env, "RADAR_DEPLOY_PROFILE": "standard"}).returncode != 0
+    extra = tmp_path / "unreviewed.py"
+    extra.write_text("example", encoding="utf-8")
+    assert run_deploy_script(check, env).returncode != 0
+    extra.unlink()
+    (tmp_path / "source.txt").write_text("changed", encoding="utf-8")
+    assert run_deploy_script(check, env).returncode != 0
+
+
+def test_deploy_health_check_requires_backend_and_frontend():
+    for failed_service in ("backend", "frontend"):
+        env = {**os.environ, "RADAR_TEST_FAILED_SERVICE": failed_service}
+        result = run_deploy_script(
+            '''source "$1"
+            compose() {
+                printf '%s\n' "$3"
+                if [[ "$3" == "$RADAR_TEST_FAILED_SERVICE" ]]; then return 23; fi
+            }
+            if health_check; then exit 0; else exit "$?"; fi''',
+            env,
+        )
+        assert result.returncode == 23
+        assert result.stdout.splitlines()[-1] == failed_service
+
+
 @pytest.mark.parametrize("approved", [False, True])
 @pytest.mark.parametrize("ref_kind", ["branch", "commit", "tag"])
 def test_deploy_checks_the_candidate_before_touching_services(tmp_path, approved, ref_kind):

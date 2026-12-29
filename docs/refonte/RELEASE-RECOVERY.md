@@ -17,6 +17,24 @@ Ces procédures ne constituent pas une restauration de l’ancien serveur, dont 
 
 La readiness contrôle base, révision Alembic, historique artiste, Redis, frontend et consommateurs de toutes les files routées. Elle ne prouve pas qu’un fournisseur externe répond correctement. Configurer également une vérification HTTPS extérieure et des alertes d’exploitation.
 
+### Installation OVH radarapp.fr
+
+Le profil `RADAR_DEPLOY_PROFILE=ovh` réutilise le projet Compose `radar` avec `compose.server.yml`, `compose.mcp.yml` et `ops/security/compose.security.yml`. Il conserve les services et volumes existants de PostgreSQL, Redis et MCP et ne reconstruit que les images backend et frontend. Le build du frontend récupère l’identifiant Analytics facultatif dans le `.env` du projet.
+
+Le profil accepte les fichiers locaux attendus `.env.mcp`, `compose.server.yml`, `compose.mcp.yml`, `.public-pages-backups/` et `chatgpt-connector/` lorsqu’ils sont non suivis. Une modification suivie ou un autre fichier non suivi bloque la livraison. Le checkout préserve aussi les fichiers ignorés.
+
+Depuis le VPS, avec le SHA approuvé dans `RADAR_RELEASE_SHA` et l’accès en lecture au dépôt GitHub :
+
+```bash
+set -o pipefail
+radar_sha="${RADAR_RELEASE_SHA:?SHA approuvé requis}"
+sudo git -C /opt/radar fetch --no-tags --no-write-fetch-head origin "$radar_sha"
+sudo git -C /opt/radar show "$radar_sha:deploy.sh" |
+  sudo env RADAR_DEPLOY_PROFILE=ovh RADAR_DEPLOY_REF="$radar_sha" bash -s -- --check
+```
+
+`--check` vérifie la configuration Compose, le checkout et le contrôle de publication du commit candidat avant toute action sur les services. Après succès, relancer le même pipeline avec `--full`. Contrôler ensuite le SHA de `/opt/radar`, les sept conteneurs du projet et la réponse HTTPS de `/login`.
+
 ## Sauvegarde et restauration
 
 `deploy.sh --backup` produit une archive PostgreSQL custom temporaire, refuse un dump échoué/invalide, puis crée archive finale, SHA-256, commit et révisions de schéma. Répertoire 0700 et fichiers privés. Les anciens exports ne sont jamais purgés automatiquement : définir une rétention, une copie hors machine et le chiffrement de stockage/transfert avec l’hébergeur. Le script n’est pas une solution de sauvegarde hors site.
