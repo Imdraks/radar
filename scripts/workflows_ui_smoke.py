@@ -183,6 +183,21 @@ async def main():
             await expect(page.get_by_role("link", name="TEST Artiste programmé", exact=True)).to_have_attribute("href", "/discovery/test-artist")
             await expect(page.get_by_role("link", name="Production, documents et tâches", exact=True)).to_have_attribute("href", "/projects/12")
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            if os.environ.get("RADAR_TEST_ANALYTICS_ID"):
+                name = "Préférences cookies"
+                navigation = (
+                    page.get_by_role("navigation", name="Accès rapides")
+                    if width < 1024 else page.get_by_role("banner")
+                )
+                preferences = navigation.get_by_role("button", name=name, exact=True)
+                await expect(page.get_by_role("button", name=name, exact=True)).to_have_count(1)
+                await preferences.click()
+                await expect(preferences).to_have_attribute("aria-expanded", "true")
+                choices = page.get_by_role("complementary", name="Choix des cookies")
+                await expect(choices).to_be_focused()
+                await choices.get_by_role("button", name="Tout refuser", exact=True).click()
+                await expect(preferences).to_be_focused()
+                await expect(preferences).to_have_attribute("aria-expanded", "false")
             await page.goto(BASE + "/integrations", wait_until="networkidle")
             await expect(
                 page.get_by_text("Configuré · disponibilité à vérifier", exact=True)
