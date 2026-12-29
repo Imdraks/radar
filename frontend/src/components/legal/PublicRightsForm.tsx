@@ -10,6 +10,7 @@ export function PublicRightsForm({ noticeVersion }: { noticeVersion: string }) {
   const [error, setError] = useState('');
   const [receipt, setReceipt] = useState<number | null>(null);
   const submitting = useRef(false);
+  const attempt = useRef<{ payload: string; key: string } | null>(null);
   const confirmation = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => setReady(true), []);
@@ -27,17 +28,20 @@ export function PublicRightsForm({ noticeVersion }: { noticeVersion: string }) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 35000);
     try {
+      const payload = JSON.stringify({
+        email: String(form.get('email') ?? '').trim(),
+        kind: form.get('kind'),
+        details: String(form.get('details') ?? '').trim(),
+        privacy_notice_version: noticeVersion,
+      });
+      if (attempt.current?.payload !== payload) attempt.current = { payload, key: crypto.randomUUID() };
+
       const response = await fetch('/api/v1/privacy/public-requests', {
         method: 'POST',
         credentials: 'omit',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': attempt.current.key },
         signal: controller.signal,
-        body: JSON.stringify({
-          email: form.get('email'),
-          kind: form.get('kind'),
-          details: form.get('details'),
-          privacy_notice_version: noticeVersion,
-        }),
+        body: payload,
       });
       if (response.status === 422) {
         setError('Vérifiez votre adresse e-mail et les informations saisies.');
@@ -47,12 +51,18 @@ export function PublicRightsForm({ noticeVersion }: { noticeVersion: string }) {
         setError('Trop de tentatives rapprochées. Patientez avant de réessayer.');
         return;
       }
+      if (response.status === 409) {
+        attempt.current = null;
+        setError('La référence d’envoi correspond à d’autres informations. Vérifiez le formulaire avant de réessayer.');
+        return;
+      }
       if (!response.ok) throw new Error();
       const body = await response.json();
       if (!Number.isSafeInteger(body?.id) || body.id <= 0) throw new Error();
+      attempt.current = null;
       setReceipt(body.id);
     } catch {
-      setError('La réception de votre demande n’a pas pu être confirmée. Vos informations restent sur cette page.');
+      setError('La réception de votre demande n’a pas pu être confirmée. Réessayez avec les mêmes informations depuis ce formulaire pour obtenir son numéro.');
     } finally {
       clearTimeout(timeout);
       submitting.current = false;

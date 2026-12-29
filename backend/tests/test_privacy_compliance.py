@@ -1,4 +1,8 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from threading import Barrier
+from uuid import uuid4
+
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from app.db.models.privacy import PrivacyRequest
@@ -155,6 +159,63 @@ def test_visitor_receipt_requires_a_committed_request(client, db_session, monkey
     assert "visitor@example.com" not in response.text
     assert set(response.json()) == {"detail"}
     assert db_session.query(PrivacyRequest).count() == 0
+
+
+def test_visitor_retry_recovers_original_receipt(client, db_session):
+    path = "/api/v1/privacy/public-requests"
+    payload = {
+        "email": "visitor@example.com", "kind": "access", "details": "Demande fictive",
+        "privacy_notice_version": "2026-12-29",
+    }
+    key = {"Idempotency-Key": str(uuid4())}
+    first = client.post(path, headers=key, json=payload)
+    assert first.status_code == 201
+    case = db_session.get(PrivacyRequest, first.json()["id"])
+    first_deadline = case.response_due_at
+
+    retry = client.post(path, headers=key, json=payload)
+    assert retry.status_code == 201 and retry.json() == first.json()
+    assert retry.headers["Cache-Control"] == "no-store"
+    assert db_session.query(PrivacyRequest).count() == 1
+    db_session.refresh(case)
+    assert case.response_due_at == first_deadline and len(case.audit_log) == 1
+
+    for changed in (
+        {"email": "other@example.com"}, {"kind": "objection"}, {"details": "Autre demande"},
+        {"privacy_notice_version": "2027-01-01"},
+    ):
+        conflict = client.post(path, headers=key, json={**payload, **changed})
+        assert conflict.status_code == 409 and set(conflict.json()) == {"detail"}
+    assert db_session.query(PrivacyRequest).count() == 1
+
+    distinct = client.post(path, headers={"Idempotency-Key": str(uuid4())}, json=payload)
+    assert distinct.status_code == 201 and distinct.json()["id"] != case.id
+    assert db_session.query(PrivacyRequest).count() == 2
+
+
+def test_concurrent_public_retries_create_one_case(engine):
+    from app.api.privacy import PublicRightsInput, submit_public_request
+
+    key = uuid4()
+    simultaneous = Barrier(2, timeout=15)
+    data = PublicRightsInput(email="parallel@example.com", kind="access")
+
+    def submit():
+        with Session(engine) as db:
+            simultaneous.wait()
+            return submit_public_request(data, db, submission_key=key)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(submit)
+            retry = pool.submit(submit)
+            assert first.result() == retry.result()
+        with Session(engine) as db:
+            assert db.query(PrivacyRequest).filter_by(submission_key=key).count() == 1
+    finally:
+        with Session(engine) as db:
+            db.query(PrivacyRequest).filter_by(submission_key=key).delete()
+            db.commit()
 
 
 def test_workspace_rights_require_membership_and_administration(

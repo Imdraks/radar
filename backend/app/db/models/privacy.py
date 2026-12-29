@@ -1,17 +1,21 @@
 """Rights requests are case records, never automatic deletion instructions."""
 
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, JSON
+from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, JSON, UniqueConstraint, Uuid
 from app.db.base import Base
 
 
 class PrivacyRequest(Base):
     __tablename__ = "privacy_requests"
+    __table_args__ = (
+        UniqueConstraint("submission_key", name="uq_privacy_requests_submission_key"),
+    )
     id = Column(Integer, primary_key=True)
     user_id = Column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     requester_email = Column(String(254), nullable=True)
+    submission_key = Column(Uuid(), nullable=True)
     workspace_id = Column(
         Integer,
         ForeignKey("workspaces.id", ondelete="SET NULL"),

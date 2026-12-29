@@ -4,9 +4,10 @@ from datetime import datetime
 import logging
 from typing import Literal, Optional
 from dateutil.relativedelta import relativedelta
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, UUID4
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from app.api.deps import (
@@ -98,12 +99,12 @@ def request_page(query, response: Response, offset: int, limit: int):
     return rows[:limit]
 
 
-def new_request(*, kind, scope, details, user_id=None, workspace_id=None, requester_email=None, notice_version=None):
+def request_values(*, kind, scope, details, user_id=None, workspace_id=None, requester_email=None, notice_version=None):
     now = datetime.utcnow()
     received = {"event": "received", "at": now.isoformat(), "by": user_id}
     if notice_version is not None:
         received["privacy_notice_version"] = notice_version
-    return PrivacyRequest(
+    return dict(
         user_id=user_id,
         workspace_id=workspace_id,
         requester_email=requester_email,
@@ -118,18 +119,38 @@ def new_request(*, kind, scope, details, user_id=None, workspace_id=None, reques
 
 
 @router.post("/public-requests", status_code=201)
-def submit_public_request(data: PublicRightsInput, db: Session = Depends(get_db)):
-    row = new_request(
-        kind=data.kind,
-        scope="personal",
-        details=data.details,
-        requester_email=data.email,
-        notice_version=data.privacy_notice_version,
+def submit_public_request(
+    data: PublicRightsInput,
+    db: Session = Depends(get_db),
+    submission_key: Optional[UUID4] = Header(None, alias="Idempotency-Key"),
+):
+    create = (
+        insert(PrivacyRequest)
+        .values(
+            **request_values(
+                kind=data.kind,
+                scope="personal",
+                details=data.details,
+                requester_email=data.email,
+                notice_version=data.privacy_notice_version,
+            ),
+            submission_key=submission_key,
+        )
+        .on_conflict_do_nothing(constraint="uq_privacy_requests_submission_key")
+        .returning(PrivacyRequest.id)
     )
     try:
-        db.add(row)
-        db.flush()
-        case_number = row.id
+        case_number = db.execute(create).scalar_one_or_none()
+        if case_number is None:
+            row = db.query(PrivacyRequest).filter_by(submission_key=submission_key).one_or_none()
+            if not row or (
+                row.requester_email != data.email
+                or row.kind != data.kind
+                or row.details != data.details
+                or (row.audit_log or [{}])[0].get("privacy_notice_version") != data.privacy_notice_version
+            ):
+                raise HTTPException(409, "Cette référence d’envoi correspond à d’autres informations.")
+            case_number = row.id
         db.commit()
     except SQLAlchemyError:
         db.rollback()
@@ -157,12 +178,14 @@ def submit_request(
             )
     # A calendar month, not an invented fixed 30-day GDPR deadline. Commercial
     # switching deadlines are determined separately by the applicable contract/law.
-    row = new_request(
-        user_id=user.id,
-        workspace_id=workspace.id if workspace else None,
-        kind=data.kind,
-        scope=data.scope,
-        details=data.details,
+    row = PrivacyRequest(
+        **request_values(
+            user_id=user.id,
+            workspace_id=workspace.id if workspace else None,
+            kind=data.kind,
+            scope=data.scope,
+            details=data.details,
+        )
     )
     db.add(row)
     db.commit()

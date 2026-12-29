@@ -3,6 +3,7 @@
 import asyncio, json, os, io
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from uuid import UUID
 from zipfile import ZipFile
 from playwright.async_api import async_playwright, expect
 
@@ -19,7 +20,7 @@ def rights_row(identifier, status, due="2000-02-01T10:00:00", response=None):
     }
 
 
-async def check_public_rights(browser, width, height):
+async def check_public_rights(browser, width, height, edit_before_retry=False):
     context = await browser.new_context(viewport={"width": width, "height": height}, locale="fr-FR")
     await context.add_cookies([{
         "name": "radar_access", "value": "synthetic-browser-session",
@@ -34,15 +35,19 @@ async def check_public_rights(browser, width, height):
         "privacy_notice_version": "2026-11-13",
     }
     submitted = []
+    submission_keys = []
 
     async def intake(route):
         assert route.request.method == "POST"
         headers = await route.request.all_headers()
         assert "cookie" not in headers and "authorization" not in headers
         assert "x-radar-proof" not in headers
+        key = headers["idempotency-key"]
+        assert UUID(key).version == 4
+        submission_keys.append(key)
         submitted.append(route.request.post_data_json)
         if len(submitted) == 1:
-            await route.fulfill(status=503, json={"detail": "Temporary fixture failure"})
+            await route.abort()
         else:
             await route.fulfill(status=201, json={"id": 38})
 
@@ -62,14 +67,23 @@ async def check_public_rights(browser, width, height):
         await expect(form.get_by_role("alert")).to_contain_text("n’a pas pu être confirmée")
         await expect(form.get_by_label("Adresse e-mail de réponse")).to_have_value(expected["email"])
         await expect(form.get_by_label("Précisions facultatives")).to_have_value(expected["details"])
+        repeated = expected
+        if edit_before_retry:
+            repeated = {**expected, "details": "Demande fictive complétée"}
+            await form.get_by_label("Précisions facultatives").fill(repeated["details"])
         await form.get_by_role("button", name="Envoyer la demande").click()
         receipt = page.get_by_role("status").filter(has_text="Référence n°38")
         await expect(receipt).to_be_focused()
-        assert submitted == [expected, expected], submitted
+        assert submitted == [expected, repeated], submitted
+        assert len(set(submission_keys)) == (2 if edit_before_retry else 1)
+        assert await page.evaluate(
+            "(key) => !JSON.stringify(localStorage).includes(key) && !JSON.stringify(sessionStorage).includes(key)",
+            submission_keys[0],
+        )
         assert "#demande-sans-compte" in page.url and expected["email"] not in page.url
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not errors, errors
-        print(f"PASS public rights submission {width}px: no browser credentials, retained draft, confirmed receipt")
+        print(f"PASS public rights submission {width}px: pending draft, idempotency, privacy and receipt")
     finally:
         await context.close()
 
@@ -302,6 +316,7 @@ async def main():
             ("google_mfa", 390, 844),
         ]:
             await check_personal_rights(browser, method, {"width": width, "height": height})
+        await check_public_rights(browser, 390, 844, edit_before_retry=True)
         for width, height in [(1440, 1000), (390, 844)]:
             await check_public_rights(browser, width, height)
             await check_operator_history(browser, width, height)
