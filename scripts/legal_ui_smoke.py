@@ -102,6 +102,10 @@ async def check_personal_rights(browser, method, viewport):
         await expect(page).to_have_url(BASE + "/settings/privacy", timeout=10000)
         await asyncio.wait_for(subscription_denied.wait(), timeout=10)
         await expect(page.get_by_role("heading", name="Données et droits", exact=True)).to_be_visible()
+        await expect(page.get_by_role("heading", name="Restitution des données du workspace")).to_have_count(0)
+        await expect(page.get_by_label("Objet", exact=True).locator("option[value=cancellation]")).to_have_count(0)
+        await expect(page.get_by_label("Objet", exact=True).locator("option[value=switching]")).to_have_count(0)
+        await expect(page.get_by_label("Périmètre", exact=True).locator("option[value=workspace]")).to_have_count(0)
         await page.get_by_label("Précisions facultatives").fill(request_payload["details"])
         await page.get_by_role("button", name="Enregistrer la demande").click()
         await expect(page.get_by_role("status").filter(has_text="Demande n°42 enregistrée")).to_be_visible()
@@ -159,6 +163,7 @@ async def main():
             notes = []
             requests = []
             decided = False
+            can_manage_workspace_data = False
             invoice = {
                 "id": 10,
                 "reference": "FAC-2026-0001",
@@ -227,6 +232,8 @@ async def main():
                     elif path.endswith("/decision"):
                         decided = True
                         data = {"status": "approved"}
+                    elif path.endswith("/privacy/requests"):
+                        data = {"id": 13}
                     elif path.endswith("/admin/publish"):
                         data = bundle
                     else:
@@ -248,6 +255,13 @@ async def main():
                         "is_whitelisted": True,
                         "created_at": "2026-01-01T00:00:00",
                     }
+                elif path.endswith("/auth/account/workspaces"):
+                    data = [{
+                        "id": 1,
+                        "name": "TEST legal workspace",
+                        "is_suspended": False,
+                        "can_manage_data": can_manage_workspace_data,
+                    }]
                 elif path.endswith("/workspaces"):
                     data = {
                         "items": [
@@ -462,6 +476,9 @@ async def main():
                 "document.documentElement.scrollWidth<=innerWidth"
             )
             await page.goto(BASE + "/settings/privacy", wait_until="networkidle")
+            await expect(page.get_by_role("heading", name="Restitution des données du workspace")).to_have_count(0)
+            can_manage_workspace_data = True
+            await page.reload(wait_until="networkidle")
             await page.get_by_role(
                 "button", name="Consulter l’inventaire de conservation", exact=True
             ).click()
@@ -473,6 +490,27 @@ async def main():
                     exact=True,
                 ).click()
             assert (await export.value).suggested_filename == "radar-workspace-1.zip"
+            scope = page.get_by_label("Périmètre", exact=True)
+            kind = page.get_by_label("Objet", exact=True)
+            await expect(kind.locator("option[value=cancellation]")).to_have_count(0)
+            await scope.select_option("workspace")
+            await kind.select_option("cancellation")
+            await scope.select_option("personal")
+            await expect(kind).to_have_value("access")
+            await expect(kind.locator("option[value=cancellation]")).to_have_count(0)
+            await scope.select_option("workspace")
+            await kind.select_option("switching")
+            async with page.expect_request("**/api/v1/privacy/requests?workspace_id=1") as workspace_request:
+                await page.get_by_role("button", name="Enregistrer la demande").click()
+            assert (await workspace_request.value).post_data_json == {
+                "kind": "switching", "scope": "workspace", "details": "",
+            }
+            await expect(page.get_by_role("status").filter(has_text="Demande n°13 enregistrée")).to_be_visible()
+            await page.evaluate("localStorage.removeItem('current_workspace_id'); window.dispatchEvent(new Event('workspace-changed'))")
+            await expect(page.get_by_role("heading", name="Restitution des données du workspace")).to_have_count(0)
+            await expect(page.get_by_role("link", name="Ouvrir un espace que j’administre")).to_be_visible()
+            await expect(page.get_by_role("button", name="Enregistrer la demande")).to_be_enabled()
+            await page.evaluate("localStorage.setItem('current_workspace_id','1'); window.dispatchEvent(new Event('workspace-changed'))")
             assert await page.evaluate(
                 "document.documentElement.scrollWidth<=innerWidth"
             )
