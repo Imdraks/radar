@@ -49,3 +49,16 @@ def test_normal_api_activity_does_not_consume_login_attempts():
     assert limiter.check_rate_limit(request('/api/v1/auth/login'),max_requests=2)
     assert not limiter.check_rate_limit(request('/api/v1/auth/login'),max_requests=2)
     assert limiter._get_client_ip(request('/api/v1/auth/login',[(b'x-forwarded-for',b'127.0.0.1')])) == '192.0.2.20'
+
+
+def test_readiness_distinguishes_process_and_dependencies(client, monkeypatch):
+    from app.api import health
+
+    monkeypatch.setattr(health, 'dependency_checks', lambda db: {'database': True, 'redis': False})
+    assert client.get('/health').status_code == 200
+    response = client.get('/health/ready')
+    assert response.status_code == 503
+    assert response.json() == {'status': 'unavailable'}
+    assert response.headers['cache-control'] == 'no-store'
+    monkeypatch.setattr(health, 'dependency_checks', lambda db: {'database': True, 'redis': True})
+    assert client.get('/health/ready').json() == {'status': 'ready'}

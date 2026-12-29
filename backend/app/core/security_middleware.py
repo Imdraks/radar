@@ -10,7 +10,9 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from fastapi import Request, HTTPException, status
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
+from redis.exceptions import RedisError
 from app.core.config import settings
 import logging
 
@@ -53,10 +55,10 @@ class RateLimiter:
         except ValueError:
             pass
         if trusted:
-            forwarded = request.headers.get("X-Forwarded-For") or request.headers.get("X-Real-IP")
+            forwarded = request.headers.get("X-Real-IP")
             if forwarded:
                 try:
-                    return str(ip_address(forwarded.split(",")[0].strip()))
+                    return str(ip_address(forwarded.strip()))
                 except ValueError:
                     pass
         return peer
@@ -146,25 +148,59 @@ RATE_LIMITS = {
 }
 
 
+# Atomic shared counters for sensitive POST requests across Gunicorn workers.
+# Retain the IP-wide in-process budget for all requests and use shared limits
+# only for bounded, explicitly listed routes.
+_INCR_WITH_TTL = """
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return count
+"""
+
+
+def shared_auth_budget(request: Request, limits: dict) -> bool:
+    from app.core.cache import redis_client
+
+    ip = rate_limiter._get_client_ip(request)
+    if ip in rate_limiter.WHITELISTED_IPS:
+        return True
+    key = f"radar:auth-rate:v1:{request.url.path}:{ip}"
+    count = redis_client.eval(_INCR_WITH_TTL, 1, key, limits["window"])
+    return count <= limits["max"]
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Rate limiting middleware"""
     
     async def dispatch(self, request: Request, call_next):
         # Skip rate limiting for health checks
         path = request.url.path
-        if path in ["/health", "/health/detailed"]:
+        if path in {"/health", "/health/ready", "/health/detailed"}:
             return await call_next(request)
         
         # Get rate limit for this endpoint (auth endpoints included)
         path = request.url.path
         limits = RATE_LIMITS.get(path, RATE_LIMITS["default"])
         
-        # Check rate limit
-        if not rate_limiter.check_rate_limit(
+        # Keep the existing per-process limits for development and all routes.
+        allowed = rate_limiter.check_rate_limit(
             request, 
             max_requests=limits["max"], 
             window_seconds=limits["window"]
-        ):
+        )
+        if (allowed and settings.app_env == "production" and request.method == "POST"
+                and path.startswith("/api/v1/auth/") and path in RATE_LIMITS
+                and limits["max"] <= 30):
+            try:
+                allowed = await run_in_threadpool(shared_auth_budget, request, limits)
+            except RedisError:
+                logger.warning("Shared authentication rate limiter unavailable")
+                return JSONResponse(
+                    status_code=503,
+                    content={"detail": "Authentification temporairement indisponible."},
+                    headers={"Cache-Control": "no-store", "Retry-After": "5"},
+                )
+        if not allowed:
             logger.warning(f"Rate limit exceeded for {path} from {request.client.host if request.client else 'unknown'}")
             return JSONResponse(
                 status_code=429,

@@ -43,6 +43,22 @@ def digest(path):
     return h.hexdigest()
 
 
+def verify_archive(path):
+    """Check the encrypted archive against the manifest generated at backup time."""
+    if not path.name.endswith(".dump.cms") or not path.is_file():
+        raise ValueError("Archive .dump.cms introuvable")
+    manifest = json.loads(path.with_suffix(".json").read_text())
+    size = path.stat().st_size
+    if not size or size != manifest["bytes"] or digest(path) != manifest["sha256"]:
+        raise ValueError("Taille ou empreinte SHA-256 différente du manifeste")
+    return {
+        "archive": str(path),
+        "verified_bytes": size,
+        "sha256": manifest["sha256"],
+        "isolated_restore_before_encryption": manifest.get("restore_verified", False),
+    }
+
+
 def backup(folder, verify=False):
     certificate = Path(
         os.environ.get("RADAR_BACKUP_CERTIFICATE", "/etc/radar/backup-recipient.pem")
@@ -124,6 +140,7 @@ def backup(folder, verify=False):
         meta.write_text(json.dumps(manifest, indent=2))
         for file in [path, meta]:
             os.chmod(file, 0o600)
+        verify_archive(path)
         remote = os.environ.get("RADAR_BACKUP_REMOTE", "")
         if remote:
             if remote.startswith("-") or ":" not in remote:
@@ -154,7 +171,7 @@ def _restore_dump(path):
     created = False
     try:
         postgres(
-            f'createdb -U "$POSTGRES_USER" {probe}',
+            f'createdb -T template0 -U "$POSTGRES_USER" {probe}',
             stdin=subprocess.DEVNULL,
             timeout=30,
         )
@@ -167,7 +184,7 @@ def _restore_dump(path):
                 timeout=600,
             )
         result = postgres(
-            f'psql -U "$POSTGRES_USER" -d {probe} -Atc "SELECT version_num FROM alembic_version; SELECT count(*) FROM users; SELECT count(*) FROM workspaces;"',
+            f'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d {probe} -Atc "SELECT version_num FROM alembic_version; SELECT count(*) FROM users; SELECT count(*) FROM workspaces;"',
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             timeout=30,
@@ -213,37 +230,27 @@ def monitor(folder):
                 == "unhealthy"
             ):
                 alerts.append(service + ": contrôle de santé en échec")
-    # Real DB/Redis checks inside the deployed backend, without printing config or credentials.
-    compose(
-        [
-            "exec",
-            "-T",
-            "backend",
-            "python",
-            "-c",
-            'from sqlalchemy import create_engine,text; from app.core.config import settings; import redis;\nwith create_engine(settings.database_url).connect() as c: c.execute(text("SELECT 1"))\nassert redis.from_url(settings.redis_url,socket_connect_timeout=2,socket_timeout=2).ping()',
-        ],
-        stdin=subprocess.DEVNULL,
-        timeout=30,
-    )
-    worker = compose(
-        [
-            "exec",
-            "-T",
-            "worker",
-            "celery",
-            "-A",
-            "app.workers.celery_app",
-            "inspect",
-            "ping",
-            "--timeout=5",
-        ],
-        stdout=subprocess.PIPE,
-        stdin=subprocess.DEVNULL,
-        timeout=20,
-    )
-    if b"pong" not in worker.stdout:
-        alerts.append("Aucun worker Celery ne répond")
+    # Use the same readiness endpoint checked during deployment.
+    try:
+        compose(
+            ["exec", "-T", "backend", "python", "-c",
+             "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready', timeout=5).close()"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=15,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        alerts.append("Disponibilité PostgreSQL ou Redis en échec")
+    try:
+        worker = compose(
+            ["exec", "-T", "worker", "celery", "-A", "app.workers.celery_app",
+             "inspect", "ping", "--timeout=5"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, timeout=20,
+        )
+        if b"pong" not in worker.stdout:
+            alerts.append("Aucun worker Celery ne répond")
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        alerts.append("Contrôle du worker Celery en échec")
     dumps = sorted(folder.glob("radar-*.json"), key=lambda p: p.stat().st_mtime)
     now = datetime.now(timezone.utc)
     if (
@@ -283,14 +290,23 @@ def monitor(folder):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["backup", "drill", "monitor"])
+    parser.add_argument("action", choices=["backup", "drill", "monitor", "verify-archive"])
+    parser.add_argument("archive", nargs="?", type=Path)
     parser.add_argument(
         "--directory",
         type=Path,
         default=Path("/opt/radar-deployment-backups/scheduled"),
     )
     args = parser.parse_args()
-    if args.action == "backup":
+    if (args.action == "verify-archive") != (args.archive is not None):
+        parser.error("Indiquer une archive uniquement avec verify-archive")
+    if args.action == "verify-archive":
+        try:
+            result = verify_archive(args.archive)
+        except (OSError, ValueError, KeyError) as error:
+            raise SystemExit(f"Vérification de l’archive en échec : {error}") from None
+        print(json.dumps(result, ensure_ascii=False))
+    elif args.action == "backup":
         backup(args.directory)
     elif args.action == "monitor":
         monitor(args.directory)

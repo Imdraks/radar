@@ -38,3 +38,49 @@ Les quatre files `celery,dossier_builder_gpt,web_enrichment,ingestion_standard` 
 YouTube/OAuth/messagerie et autres intégrations nécessitent vrais comptes et clés de recette dans le gestionnaire de secrets. Aucun paiement ni succès fournisseur n’est simulé en production. L’enregistrement de paiements reste une déclaration humaine. Le connecteur de facturation électronique est une interface de transport non configurée, sans transmission réelle ; ne pas annoncer une conformité réglementaire à partir d’un PDF.
 
 Le suivi navigateur est désactivé si `NEXT_PUBLIC_GA_ID` n’est pas configuré à la construction. Si activé, son script ne charge qu’après acceptation analytics ; GTM et son iframe ont été retirés. Le refus initial et le retrait ne doivent pas déclencher de requêtes analytiques. Les tokens SSE passent par Authorization et les WebSockets par sous-protocoles, jamais dans la query string ; le proxy ne journalise plus les arguments ni les referers.
+
+## Recette de la bêta publique B2B
+
+Pour le premier lancement, ouvrir la vitrine et les demandes de participation,
+puis créer les espaces sur invitation depuis le super-admin. Utiliser un espace
+et des comptes de recette identifiés. Valider ces points avant d’inviter des agences :
+
+- **Identité et confidentialité.** Compléter `frontend/src/config/legal.json`
+  avec les coordonnées réelles de l’éditeur, de l’hébergeur et le contact
+  confidentialité. Publier les durées applicables et les documents requis pour
+  les participants. Exécuter `python3 scripts/check_release.py` avant toute
+  vente. `--check-template` valide seulement la forme du fichier.
+- **Disponibilité.** Vérifier `/login` depuis deux réseaux et confirmer par
+  HTTPS que le catalogue répond. Sur le VPS, `/health/ready` renvoie 503 quand
+  PostgreSQL ou Redis est indisponible. Le contrôle local des conteneurs et du
+  worker reste distinct. `sudo nginx -t` valide la syntaxe du proxy actif.
+  Vérifier la remontée des alertes hors VPS, ainsi que l’IP client et les
+  protections Cloudflare/Nginx depuis la configuration réellement en service.
+- **Restauration.** `sudo bash scripts/install-operations.sh` exécute une vraie
+  restauration dans une base jetable avant d’activer les timers. Consulter
+  `sudo journalctl -u radar-drill -n 25 --no-pager` et vérifier la paire de
+  fichiers `*.dump.cms` et `*.dump.json` avec
+  `sudo python3 scripts/operations.py verify-archive CHEMIN.dump.cms`.
+  Le drill du VPS restaure le dump de travail avant chiffrement. La commande
+  `verify-archive` contrôle la taille et l’empreinte du fichier chiffré.
+  Copier le fichier chiffré et son manifeste hors serveur, puis déchiffrer et
+  restaurer cette copie sur un poste ou serveur isolé. Conserver la clé privée
+  de sauvegarde hors du VPS. Tester aussi le déchiffrement de la configuration
+  exportée, qui contient les clés applicatives nécessaires après restauration.
+- **Accès.** Invitation et activation, connexion et A2F, révocation de session
+  et collaborateurs avec deux espaces. Vérifier qu’un projet et ses documents
+  restent dans le bon espace après chaque bascule.
+- **Parcours métier.** Réaliser un envoi Drive, une sélection artistique vers
+  un événement et un cycle devis/facture de recette. Confirmer l’arrivée des
+  e-mails de test. Vérifier date, source et absence de valeur inventée pour
+  Spotify, YouTube, Instagram et TikTok. Un jeton renseigné ne constitue pas
+  une preuve de collecte réussie. Limiter la communication de lancement aux
+  parcours vérifiés.
+
+La configuration Nginx du dépôt sert de modèle. Les déploiements sur le VPS
+ne remplacent pas ses règles actives. Les en-têtes HTML de base sont aussi
+servis par Next.js en production. Maintenir le réglage de l’IP réelle du proxy
+avec les seules plages de confiance configurées, et vérifier les limites de
+connexion avec le trajet Cloudflare → Nginx → FastAPI. Les budgets des POST
+sensibles d’authentification sont partagés dans Redis. Une panne Redis rend ces
+opérations temporairement indisponibles avec HTTP 503.
