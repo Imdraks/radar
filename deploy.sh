@@ -59,13 +59,37 @@ create_backup() {
     # Never prune the only recoverable data automatically. Offsite retention is an operator policy.
     log "Sauvegarde vérifiée : $archive. Une restauration isolée reste requise."
 }
-pull_latest() {
-    test -z "$(git -C "$DEPLOY_DIR" status --porcelain)" || {
+check_clean_checkout() {
+    local changes
+    changes=$(git -C "$DEPLOY_DIR" status --porcelain) || return
+    test -z "$changes" || {
         echo 'Modifications locales : déploiement interrompu, aucun stash automatique.' >&2; return 1;
     }
-    git -C "$DEPLOY_DIR" fetch origin "${RADAR_DEPLOY_REF:-main}"
-    git -C "$DEPLOY_DIR" checkout --detach FETCH_HEAD
 }
+resolve_approved_release() (
+    check_clean_checkout || return
+    staging=$(mktemp -d) || return
+    temporary_ref="refs/radar-release/${staging##*/}"
+
+    cleanup_release_check() {
+        git -C "$DEPLOY_DIR" update-ref -d "$temporary_ref" >/dev/null 2>&1 || true
+        rm -f -- "$staging/scripts/check_release.py" "$staging/frontend/src/config/legal.json"
+        rmdir -- "$staging/scripts" "$staging/frontend/src/config" "$staging/frontend/src" \
+            "$staging/frontend" "$staging" 2>/dev/null || true
+    }
+    trap cleanup_release_check EXIT
+
+    git -C "$DEPLOY_DIR" fetch --no-tags --no-write-fetch-head -- origin \
+        "${RADAR_DEPLOY_REF:-main}:$temporary_ref" >&2 || return
+    candidate=$(git -C "$DEPLOY_DIR" rev-parse --verify "$temporary_ref^{commit}") || return
+    mkdir -p -- "$staging/scripts" "$staging/frontend/src/config" || return
+    git -C "$DEPLOY_DIR" show "$candidate:scripts/check_release.py" \
+        > "$staging/scripts/check_release.py" || return
+    git -C "$DEPLOY_DIR" show "$candidate:frontend/src/config/legal.json" \
+        > "$staging/frontend/src/config/legal.json" || return
+    python3 "$staging/scripts/check_release.py" >&2 || return
+    printf '%s\n' "$candidate"
+)
 build_images() { compose build; }
 run_migrations() {
     # Uses the newly built image, never the old running backend image.
@@ -86,13 +110,14 @@ rollback() {
 }
 release() {
     pre_flight_check
+    local candidate existing
+    candidate=$(resolve_approved_release) || return
     start_database
     # An empty installation has no customer history to back up. Existing schema must be backed up.
-    local existing
     existing=$(compose exec -T postgres sh -ec 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema = '\''public'\'' AND table_type = '\''BASE TABLE'\''"')
     if [ "$existing" != '0' ]; then create_backup; fi
-    pull_latest
-    python3 "$DEPLOY_DIR/scripts/check_release.py"
+    check_clean_checkout || return
+    git -C "$DEPLOY_DIR" checkout --detach "$candidate" || return
     build_images
     run_migrations
     deploy_services

@@ -2,6 +2,7 @@
 
 from datetime import datetime
 import json
+import os
 import subprocess
 from pathlib import Path
 import pytest
@@ -201,15 +202,90 @@ def test_query_token_no_longer_authenticates_websocket(client, actors):
             pass
 
 
-def test_deploy_propagates_background_failure():
+def run_deploy_script(script, env=None):
     root = Path(__file__).resolve().parents[2]
-    script = 'source "$1"; (exit 23) & spinner $! TEST'
-    r = subprocess.run(
-        ["bash", "-c", script, "audit", str(root / "deploy.sh")],
+    return subprocess.run(
+        [os.environ.get("RADAR_TEST_BASH", "bash"), "-c", script, "audit", str(root / "deploy.sh")],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        env=env,
     )
+
+
+def test_deploy_propagates_background_failure():
+    r = run_deploy_script('source "$1"; (exit 23) & spinner $! TEST')
     assert r.returncode == 23 and "✓" not in r.stdout
+
+
+@pytest.mark.parametrize("approved", [False, True])
+@pytest.mark.parametrize("ref_kind", ["branch", "commit", "tag"])
+def test_deploy_checks_the_candidate_before_touching_services(tmp_path, approved, ref_kind):
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(tmp_path), *args],
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+        ).stdout.strip()
+
+    def commit_config(enabled, message):
+        config.write_text(json.dumps({"commercialReleaseEnabled": enabled}), encoding="utf-8")
+        git("add", ".")
+        git("-c", "user.name=Radar QA", "-c", "user.email=qa@radar.invalid", "commit", "-qm", message)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "candidate")
+    git("remote", "add", "origin", tmp_path.as_posix())
+    config = tmp_path / "frontend" / "src" / "config" / "legal.json"
+    config.parent.mkdir(parents=True)
+    verifier = tmp_path / "scripts" / "check_release.py"
+    verifier.parent.mkdir()
+    verifier.write_text(
+        "import json\n"
+        "from pathlib import Path\n"
+        "config = Path(__file__).resolve().parents[1] / 'frontend/src/config/legal.json'\n"
+        "if not json.loads(config.read_text(encoding='utf-8'))['commercialReleaseEnabled']:\n"
+        "    raise SystemExit('Commercial publication blocked')\n",
+        encoding="utf-8",
+    )
+    current = commit_config(not approved, "running version")
+    candidate = commit_config(approved, "proposed version")
+    git("tag", "reviewed", candidate)
+    git("checkout", "-q", "--detach", current)
+    env = {
+        **os.environ,
+        "RADAR_DEPLOY_DIR": tmp_path.as_posix(),
+        "RADAR_DEPLOY_REF": {"branch": "candidate", "commit": candidate, "tag": "reviewed"}[ref_kind],
+        "RADAR_TEST_RUNNING_COMMIT": current,
+    }
+    result = run_deploy_script(
+        '''source "$1"
+        pre_flight_check() { :; }
+        start_database() {
+            printf 'start\n'
+            git -C "$DEPLOY_DIR" fetch -q origin "$RADAR_TEST_RUNNING_COMMIT"
+        }
+        compose() { printf '1\n'; }
+        create_backup() { printf 'backup %s\n' "$(git -C "$DEPLOY_DIR" rev-parse HEAD)"; }
+        build_images() { printf 'build %s\n' "$(git -C "$DEPLOY_DIR" rev-parse HEAD)"; }
+        run_migrations() { :; }
+        deploy_services() { :; }
+        health_check() { :; }
+        log() { :; }
+        release''',
+        env=env,
+    )
+
+    if approved:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == ["start", f"backup {current}", f"build {candidate}"]
+        assert git("rev-parse", "HEAD") == candidate
+    else:
+        assert result.returncode != 0
+        assert "Commercial publication blocked" in result.stderr
+        assert not result.stdout
+        assert git("rev-parse", "HEAD") == current
+    assert not git("for-each-ref", "--format=%(refname)", "refs/radar-release")
 
 
 @pytest.mark.parametrize(

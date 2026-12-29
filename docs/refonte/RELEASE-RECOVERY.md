@@ -13,7 +13,7 @@ Ces procédures ne constituent pas une restauration de l’ancien serveur, dont 
 
 `RADAR_DEPLOY_DIR`, `RADAR_BACKUP_DIR`, `RADAR_DEPLOY_LOG` et `RADAR_DEPLOY_REF` permettent de choisir les chemins et la référence Git approuvée ; les défauts restent `/opt/radar`, `/opt/backups/radar` et `main`. Le script ne pousse jamais de code. Utiliser une référence revue, pas une branche mouvante non contrôlée.
 
-`deploy.sh --full` et `--quick` réalisent tous deux les étapes indispensables : configuration vérifiée, PostgreSQL/Redis démarrés, sauvegarde si base non vide, checkout propre, contrôle commercial, images reconstruites, migration via la nouvelle image, services et readiness. Aucun stash automatique, aucune copie d’exemple de secrets, aucun faux succès après un processus échoué. Les ports internes sont vérifiés dans les conteneurs, pas sur des ports hôte non publiés.
+`deploy.sh --full` et `--quick` contrôlent la configuration et récupèrent le commit demandé. Le script exécute le contrôle commercial et lit la configuration légale de ce commit avant de démarrer PostgreSQL et Redis, de créer une sauvegarde ou de changer le checkout. Après un contrôle réussi, il sauvegarde la base si elle contient des données, puis reconstruit les images du même commit, exécute les migrations et vérifie l’état des services. Il interrompt la livraison si le checkout contient des modifications locales. Les ports internes sont vérifiés dans les conteneurs.
 
 La readiness contrôle base, révision Alembic, historique artiste, Redis, frontend et consommateurs de toutes les files routées. Elle ne prouve pas qu’un fournisseur externe répond correctement. Configurer également une vérification HTTPS extérieure et des alertes d’exploitation.
 
