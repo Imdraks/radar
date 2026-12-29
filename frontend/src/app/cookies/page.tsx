@@ -1,6 +1,25 @@
-import {LegalDocument,LegalSection} from '@/components/legal/LegalDocument';
-export default function Page(){return <LegalDocument title="Cookies et stockages locaux">
- <LegalSection title="Stockages nécessaires"><p>Les tokens de session, l’espace sélectionné, les préférences d’interface et le choix de cookies peuvent être stockés dans le navigateur, notamment en localStorage. Ce stockage n’est pas présenté comme exclusivement constitué de cookies. Les informations nécessaires à la connexion sont supprimées lors de la déconnexion ; les préférences peuvent être effacées dans les réglages du navigateur.</p></LegalSection>
- <LegalSection title="Mesure d’audience facultative"><p>Google Analytics peut mesurer la consultation de l’accueil public et de la page des offres lorsque le service est configuré et que vous l’acceptez. Radar envoie le chemin public de ces pages sans les paramètres d’URL. Ce choix n’active ni la publicité personnalisée ni Google Tag Manager. Google peut traiter des données pseudonymes. Le réglage du compte, les destinataires, les lieux de traitement et les garanties de transfert doivent être vérifiés avant l’activation en production.</p></LegalSection>
- <LegalSection title="Durées et retrait"><p>Acceptation et refus sont valables six mois calendaires, avec date et version de la notice, sans renouvellement automatique à chaque visite. La mesure d’audience s’arrête à l’échéance, même si la page reste ouverte. La durée du cookie GA est limitée à 180 jours dans le code et son actualisation est désactivée. La durée des données chez Google se règle séparément. Un choix ancien, invalide ou non daté ne permet pas de charger la mesure d’audience.</p><p>Vous pouvez retirer votre accord via « Préférences cookies ». Le retrait désactive la mesure et supprime les cookies Google Analytics accessibles à ce domaine. Le choix est partagé entre les onglets Radar du même navigateur lorsque le stockage local est disponible. Les stockages nécessaires restent disponibles.</p></LegalSection>
- </LegalDocument>;}
+import { LegalDocument, LegalSection } from '@/components/legal/LegalDocument';
+import { analyticsId } from '@/lib/consent';
+
+export default function Page() {
+  return (
+    <LegalDocument title="Cookies et stockages locaux">
+      <LegalSection title="Stockages nécessaires">
+        <p>Radar peut conserver les tokens de session, l’espace sélectionné et les préférences d’interface dans le navigateur, notamment dans le stockage local. Les informations nécessaires à la connexion sont supprimées lors de la déconnexion. Les préférences peuvent être effacées dans les réglages du navigateur.</p>
+      </LegalSection>
+      <LegalSection title="Mesure d’audience facultative">
+        {analyticsId ? (
+          <p>Après votre accord, Google Analytics mesure la consultation de l’accueil public et de la page des offres. Radar transmet le chemin de ces pages sans les paramètres d’URL. Google peut traiter des données pseudonymes. Ce choix n’active pas la publicité personnalisée.</p>
+        ) : (
+          <p>La mesure d’audience facultative est désactivée sur cette installation.</p>
+        )}
+      </LegalSection>
+      {analyticsId && (
+        <LegalSection title="Durées et retrait">
+          <p>Radar conserve l’acceptation ou le refus pendant six mois calendaires, avec la date et la version de la notice. La durée des cookies Google Analytics est limitée à 180 jours sans renouvellement à chaque visite. La durée des données chez Google se règle séparément.</p>
+          <p>Vous pouvez retirer votre accord via « Préférences cookies ». Le retrait désactive la mesure et supprime les cookies Google Analytics accessibles à ce domaine. Le choix est partagé entre les onglets Radar du même navigateur lorsque le stockage local est disponible.</p>
+        </LegalSection>
+      )}
+    </LegalDocument>
+  );
+}

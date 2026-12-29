@@ -14,8 +14,10 @@ async def main():
         page=await context.new_page()
         errors=[]
         page.on('pageerror',lambda e:errors.append(str(e)))
-        await page.goto(BASE+'/login',wait_until='domcontentloaded')
-        await page.get_by_role('button',name='Tout refuser',exact=True).click()
+        await page.goto(BASE+'/login',wait_until='networkidle')
+        refuse = page.get_by_role('button',name='Tout refuser',exact=True)
+        if await refuse.is_visible():
+            await refuse.click()
         await page.locator('input[type=email]').fill(account['email'])
         await page.locator('input[type=password]').fill(account['password'])
         async with page.expect_response(lambda r:'/auth/login' in r.url) as login_response:

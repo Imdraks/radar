@@ -1,3 +1,8 @@
+const configuredAnalyticsId = process.env.NEXT_PUBLIC_GA_ID;
+export const analyticsId = configuredAnalyticsId && /^G-[A-Z0-9]+$/.test(configuredAnalyticsId)
+  ? configuredAnalyticsId
+  : null;
+
 export const CONSENT_VERSION = "2026-11-13";
 export type ConsentState = { version: typeof CONSENT_VERSION; chosenAt: string; analytics: "granted" | "denied" };
 export function consentExpiresAt(chosenAt: string): number {

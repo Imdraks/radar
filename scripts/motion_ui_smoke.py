@@ -39,10 +39,8 @@ async def main():
             page.on('pageerror', lambda error: errors.append(str(error)))
             await page.goto(BASE, wait_until='networkidle')
             refuse = page.get_by_role('button', name='Tout refuser', exact=True)
-            # A fresh context has no consent. Wait for hydration before deciding
-            # whether the cookie panel needs dismissing, especially on mobile.
-            await expect(refuse).to_be_visible()
-            await refuse.click()
+            if await refuse.is_visible():
+                await refuse.click()
             labels = page.locator('.radar-orbit-panel .radar-orbit-label')
             await expect(labels).to_have_count(4)
             for label in await labels.all():

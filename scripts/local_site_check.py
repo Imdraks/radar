@@ -31,8 +31,10 @@ async def main():
         context = await browser.new_context(viewport={'width':1440, 'height':1000}, locale='fr-FR')
         page = await context.new_page()
         await context.route('https://www.googletagmanager.com/**', lambda route: route.abort())
-        await page.goto(BASE+'/login', wait_until='domcontentloaded')
-        await page.get_by_role('button', name='Tout refuser', exact=True).click()
+        await page.goto(BASE+'/login', wait_until='networkidle')
+        refuse = page.get_by_role('button', name='Tout refuser', exact=True)
+        if await refuse.is_visible():
+            await refuse.click()
         await page.locator('input[type=email]').fill(account['email'])
         await page.locator('input[type=password]').fill(account['password'])
         await page.get_by_role('button', name='Se connecter', exact=True).click()
