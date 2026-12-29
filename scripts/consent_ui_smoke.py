@@ -26,22 +26,19 @@ async def main():
 
         await context.route("https://www.googletagmanager.com/**", intercept)
         page = await context.new_page()
-        await page.goto(BASE + "/?consent_test=private-query", wait_until="networkidle")
-        await page.get_by_role("button", name="Tout refuser", exact=True).wait_for()
-        assert not requests, "Analytics loaded before a choice"
-        await page.get_by_role("button", name="Tout refuser", exact=True).click()
-        await page.reload(wait_until="networkidle")
-        assert not requests, "Analytics loaded after refusal"
-        await page.get_by_role("button", name="Préférences cookies", exact=True).click()
-        await page.get_by_role("button", name="Personnaliser", exact=True).click()
-        choice = page.get_by_role("checkbox", name="Mesure d’audience Google Analytics", exact=False)
-        await expect(choice).not_to_be_checked()
-        print(
-            "PASS consent: no analytics before choice/after refusal; preferences can reopen",
-            flush=True,
-        )
-
         if ANALYTICS_ID:
+            await page.goto(BASE + "/?consent_test=private-query", wait_until="networkidle")
+            await page.get_by_role("button", name="Tout refuser", exact=True).wait_for()
+            assert not requests, "Analytics loaded before a choice"
+            await page.get_by_role("button", name="Tout refuser", exact=True).click()
+            await page.reload(wait_until="networkidle")
+            assert not requests, "Analytics loaded after refusal"
+            await page.get_by_role("button", name="Préférences cookies", exact=True).click()
+            await page.get_by_role("button", name="Personnaliser", exact=True).click()
+            choice = page.get_by_role("checkbox", name="Mesure d’audience Google Analytics", exact=False)
+            await expect(choice).not_to_be_checked()
+            print("PASS consent: no analytics before choice/after refusal; preferences can reopen", flush=True)
+
             await choice.check()
             await page.get_by_role("button", name="Enregistrer mes choix", exact=True).click()
             await page.wait_for_function(
@@ -118,30 +115,37 @@ async def main():
             assert "_ga" not in cookies and "radar_test_essential" in cookies
             await expiry_context.close()
             print("PASS consent: expiry stops analytics in a tab left open", flush=True)
+            mobile = await browser.new_context(
+                viewport={"width": 320, "height": 360}, is_mobile=True, has_touch=True
+            )
+            await mobile.route("https://www.googletagmanager.com/**", intercept)
+            request_count = len(requests)
+            short_page = await mobile.new_page()
+            await short_page.goto(BASE + "/", wait_until="networkidle")
+            heading = short_page.get_by_role("heading", name="Respect de votre vie privée", exact=True)
+            await expect(heading).to_be_in_viewport(ratio=1)
+            await short_page.get_by_role("button", name="Personnaliser", exact=True).tap()
+            await expect(heading).to_be_in_viewport(ratio=1)
+            await short_page.get_by_role("button", name="Tout refuser", exact=True).tap()
+            await expect(heading).to_be_hidden()
+            assert len(requests) == request_count, "Analytics loaded in the mobile refusal flow"
+            await mobile.close()
+            print("PASS consent: notice and refusal accessible on a short mobile viewport", flush=True)
         else:
-            await choice.check()
-            await page.get_by_role("button", name="Enregistrer mes choix", exact=True).click()
-            await page.reload(wait_until="networkidle")
-            await page.get_by_role("button", name="Préférences cookies", exact=True).wait_for()
-            assert not requests, "Analytics loaded without a configured measurement ID"
-            print("PASS consent: acceptance with no measurement ID does not load analytics", flush=True)
-
-        mobile = await browser.new_context(
-            viewport={"width": 320, "height": 360}, is_mobile=True, has_touch=True
-        )
-        await mobile.route("https://www.googletagmanager.com/**", intercept)
-        request_count = len(requests)
-        short_page = await mobile.new_page()
-        await short_page.goto(BASE + "/", wait_until="networkidle")
-        heading = short_page.get_by_role("heading", name="Respect de votre vie privée", exact=True)
-        await expect(heading).to_be_in_viewport(ratio=1)
-        await short_page.get_by_role("button", name="Personnaliser", exact=True).tap()
-        await expect(heading).to_be_in_viewport(ratio=1)
-        await short_page.get_by_role("button", name="Tout refuser", exact=True).tap()
-        await expect(heading).to_be_hidden()
-        assert len(requests) == request_count, "Analytics loaded in the mobile refusal flow"
-        await mobile.close()
-        print("PASS consent: notice and refusal accessible on a short mobile viewport", flush=True)
+            await context.add_cookies([
+                {"name": "_ga", "value": "fixture", "url": BASE},
+                {"name": "radar_test_essential", "value": "fixture", "url": BASE},
+            ])
+            for path in ("/", "/pricing", "/login", "/cookies"):
+                await page.goto(BASE + path, wait_until="networkidle")
+                await expect(page.get_by_role("complementary", name="Choix des cookies")).to_have_count(0)
+                await expect(page.get_by_role("button", name="Préférences cookies", exact=True)).to_have_count(0)
+                assert await page.evaluate("localStorage.getItem('cookie-consent')") is None
+            await expect(page.get_by_text("La mesure d’audience facultative est désactivée sur cette installation.")).to_be_visible()
+            cookies = {cookie["name"] for cookie in await context.cookies()}
+            assert "_ga" not in cookies and "radar_test_essential" in cookies
+            assert not requests, "Analytics loaded without a measurement ID"
+            print("PASS consent: inactive analytics has no consent prompt and clears old analytics cookies", flush=True)
 
         await browser.close()
 

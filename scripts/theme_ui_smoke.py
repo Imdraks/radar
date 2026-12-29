@@ -94,7 +94,9 @@ async def main():
             await page.get_by_role('heading', name='Abonnement', exact=True).wait_for()
             await expect(page.locator('html')).to_have_class(re.compile(r'\bdark\b'))
             await contrast(page.get_by_role('heading', name='Radar Business', exact=True))
-            await contrast(page.get_by_role('button', name='Préférences cookies', exact=True))
+            preferences = page.get_by_role('button', name='Préférences cookies', exact=True)
+            if await preferences.is_visible():
+                await contrast(preferences)
             await page.get_by_role('button', name='Changer le thème').click()
             await contrast(page.get_by_role('menuitemradio', name='Clair', exact=True))
             await page.keyboard.press('Escape')
