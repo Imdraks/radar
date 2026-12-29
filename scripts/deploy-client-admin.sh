@@ -26,6 +26,22 @@ radar_compose build backend frontend
 # Schema must exist before the new API or worker is started.
 radar_compose run --rm --no-deps backend alembic upgrade head
 radar_compose up -d --no-deps backend worker scheduler frontend
+# The check runs inside the backend, irrespective of the published host port.
+radar_compose exec -T backend python - <<'PYTHON'
+import time
+from urllib.error import URLError
+from urllib.request import urlopen
+
+for attempt in range(12):
+    try:
+        with urlopen("http://127.0.0.1:8000/health/ready", timeout=5):
+            print("Backend, PostgreSQL et Redis prêts.")
+        break
+    except (URLError, TimeoutError):
+        if attempt == 11:
+            raise SystemExit("Backend indisponible après le redémarrage. Vérifier les journaux Docker.") from None
+        time.sleep(3)
+PYTHON
 radar_compose exec -T backend alembic current
 radar_compose exec -T backend python -m app.core.credential_cache
 radar_compose ps backend worker scheduler frontend

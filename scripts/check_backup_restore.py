@@ -80,6 +80,7 @@ def main():
             os.environ["RADAR_BACKUP_CERTIFICATE"] = str(cert)
             path = operations.backup(root / "archives", verify=True)
             assert path.suffix == ".cms"
+            assert operations.verify_archive(path)["isolated_restore_before_encryption"] is True
             assert (
                 json.loads(path.with_suffix(".json").read_text())["restore_verified"]
                 is True
@@ -108,6 +109,12 @@ def main():
             raw = bytearray(path.read_bytes())
             raw[-1] ^= 1
             path.write_bytes(raw)
+            try:
+                operations.verify_archive(path)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Archive altered after manifest creation accepted")
             corrupted = subprocess.run(
                 decrypt, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL
             )
