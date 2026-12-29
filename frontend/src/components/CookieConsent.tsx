@@ -113,7 +113,7 @@ export default function CookieConsent() {
   const choiceClass="radar-button rounded-lg border border-primary/25 bg-background px-4 py-2 text-sm font-medium text-foreground hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary";
   return <>
     <ConsentAnalytics consent={consent}/>
-    {!visible ? <button type="button" onClick={()=>{setAnalytics(consent?.analytics==="granted");setVisible(true);}} className="fixed bottom-2 right-3 z-50 rounded border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-sm">Préférences cookies</button> : <aside aria-label="Choix des cookies" className="fixed bottom-0 left-0 right-0 z-[9999] max-h-dvh overflow-y-auto overscroll-contain p-4">
+    {!visible ? <button type="button" onClick={()=>{setAnalytics(consent?.analytics==="granted");setVisible(true);}} className="radar-cookie-preferences fixed bottom-2 right-3 z-50 rounded border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-sm">Préférences cookies</button> : <aside aria-label="Choix des cookies" className="fixed bottom-0 left-0 right-0 z-[9999] max-h-dvh overflow-y-auto overscroll-contain p-4">
     <div className="mx-auto max-w-2xl rounded-2xl border bg-popover p-5 text-popover-foreground shadow-xl">
       <h2 className="font-semibold">Respect de votre vie privée</h2>
       <p className="mt-2 text-sm leading-relaxed">Le fonctionnement et la sécurité utilisent des stockages nécessaires. Avec votre accord uniquement, Google Analytics peut mesurer l’audience si ce service est activé. Refuser ne limite pas l’accès. Le choix est valable six mois et peut être retiré à tout moment.</p>
