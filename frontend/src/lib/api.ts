@@ -270,7 +270,7 @@ export const opportunitiesApi = {
     return response.data;
   },
   
-  addNote: async (opportunityId: string | number, data: { content: string; is_internal?: boolean }) => {
+  addNote: async (opportunityId: string | number, data: { content: string }) => {
     const response = await api.post(`/opportunities/${opportunityId}/notes`, data);
     return response.data;
   },

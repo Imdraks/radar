@@ -46,38 +46,24 @@ import {
   DialogTrigger,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { opportunitiesApi, dossiersApi } from "@/lib/api";
+import { opportunitiesApi } from "@/lib/api";
 import { DossierPanel } from "@/components/dossier/DossierPanel";
-import { useAuthStore } from "@/store/auth";
 import {
   formatCurrency,
   formatDate,
   formatDateTime,
   formatRelativeDate,
-  getStatusColor,
-  getStatusLabel,
   getCategoryLabel,
   getScoreColor,
   getScoreBgColor,
+  OPPORTUNITY_STATUSES,
 } from "@/lib/utils";
 import type { Opportunity, OpportunityNote, OpportunityTask } from "@/lib/types";
-
-const STATUS_OPTIONS = [
-  { value: "new", label: "Nouveau" },
-  { value: "to_qualify", label: "À qualifier" },
-  { value: "qualified", label: "Qualifié" },
-  { value: "in_progress", label: "En cours" },
-  { value: "submitted", label: "Soumis" },
-  { value: "won", label: "Gagné" },
-  { value: "lost", label: "Perdu" },
-  { value: "archived", label: "Archivé" },
-];
 
 function LeadDetailContent() {
   const params = useParams();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { user } = useAuthStore();
   const [noteContent, setNoteContent] = useState("");
   const [taskDialogOpen, setTaskDialogOpen] = useState(false);
 
@@ -101,13 +87,13 @@ function LeadDetailContent() {
     queryFn: () => opportunitiesApi.getOne(id),
   });
 
-  const { data: notes } = useQuery<OpportunityNote[]>({
+  const { data: notes, isError: notesUnavailable } = useQuery<OpportunityNote[]>({
     queryKey: ["opportunity", id, "notes"],
     queryFn: () => opportunitiesApi.getNotes(id),
     enabled: !!opportunity,
   });
 
-  const { data: tasks } = useQuery<OpportunityTask[]>({
+  const { data: tasks, isError: tasksUnavailable } = useQuery<OpportunityTask[]>({
     queryKey: ["opportunity", id, "tasks"],
     queryFn: () => opportunitiesApi.getTasks(id),
     enabled: !!opportunity,
@@ -119,13 +105,14 @@ function LeadDetailContent() {
       opportunitiesApi.update(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["opportunity", id] });
+      queryClient.invalidateQueries({ queryKey: ["leads"] });
     },
   });
 
   // Add note mutation
   const addNoteMutation = useMutation({
     mutationFn: (content: string) =>
-      opportunitiesApi.addNote(id, { content, is_internal: true }),
+      opportunitiesApi.addNote(id, { content }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["opportunity", id, "notes"] });
       setNoteContent("");
@@ -144,8 +131,8 @@ function LeadDetailContent() {
 
   // Toggle task mutation
   const toggleTaskMutation = useMutation({
-    mutationFn: ({ taskId, is_completed }: { taskId: number; is_completed: boolean }) =>
-      opportunitiesApi.updateTask(id, taskId, { is_completed }),
+    mutationFn: ({ taskId, status }: { taskId: number; status: "TODO" | "DONE" }) =>
+      opportunitiesApi.updateTask(id, taskId, { status }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["opportunity", id, "tasks"] });
     },
@@ -156,8 +143,8 @@ function LeadDetailContent() {
   };
 
   const handleAddNote = () => {
-    if (noteContent.trim()) {
-      addNoteMutation.mutate(noteContent);
+    if (noteContent.trim() && !addNoteMutation.isPending) {
+      addNoteMutation.mutate(noteContent.trim());
     }
   };
 
@@ -213,18 +200,20 @@ function LeadDetailContent() {
                 <Select
                   value={opportunity.status}
                   onValueChange={handleStatusChange}
+                  disabled={updateMutation.isPending}
                 >
-                  <SelectTrigger className="w-[150px]">
+                  <SelectTrigger aria-label="Statut du lead" className="w-[150px]">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {STATUS_OPTIONS.map((option) => (
+                    {OPPORTUNITY_STATUSES.map((option) => (
                       <SelectItem key={option.value} value={option.value}>
                         {option.label}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                {updateMutation.isError && <p role="alert" className="text-sm text-destructive">Le statut n’a pas pu être enregistré.</p>}
 
                 {opportunity.category && (
                   <Badge variant="outline">
@@ -425,14 +414,16 @@ function LeadDetailContent() {
                   onChange={(e) => setNoteContent(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && handleAddNote()}
                 />
-                <Button onClick={handleAddNote} disabled={addNoteMutation.isPending}>
+                <Button aria-label="Ajouter la note" onClick={handleAddNote} disabled={addNoteMutation.isPending || !noteContent.trim()}>
                   <Send className="h-4 w-4" />
                 </Button>
               </div>
+              {addNoteMutation.isError && <p role="alert" className="mt-2 text-sm text-destructive">La note n’a pas pu être enregistrée.</p>}
             </CardContent>
           </Card>
 
           <div className="space-y-3">
+            {notesUnavailable && <p role="alert">Impossible de charger les notes.</p>}
             {notes?.length === 0 ? (
               <p className="text-center text-muted-foreground py-8">
                 Aucune note pour le moment
@@ -441,19 +432,7 @@ function LeadDetailContent() {
               notes?.map((note) => (
                 <Card key={note.id}>
                   <CardContent className="p-4">
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <p className="font-medium">
-                          {note.author?.full_name || note.author?.email}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          {formatDateTime(note.created_at)}
-                        </p>
-                      </div>
-                      {note.is_internal && (
-                        <Badge variant="secondary">Interne</Badge>
-                      )}
-                    </div>
+                    <p className="text-xs text-muted-foreground">{formatDateTime(note.created_at)}</p>
                     <p className="mt-2 whitespace-pre-wrap">{note.content}</p>
                   </CardContent>
                 </Card>
@@ -480,11 +459,14 @@ function LeadDetailContent() {
                   onSubmit={(data) => addTaskMutation.mutate(data)}
                   isLoading={addTaskMutation.isPending}
                 />
+                {addTaskMutation.isError && <p role="alert" className="text-sm text-destructive">La tâche n’a pas pu être créée.</p>}
               </DialogContent>
             </Dialog>
           </div>
 
           <div className="space-y-3">
+            {tasksUnavailable && <p role="alert">Impossible de charger les tâches.</p>}
+            {toggleTaskMutation.isError && <p role="alert">La tâche n’a pas pu être mise à jour.</p>}
             {tasks?.length === 0 ? (
               <p className="text-center text-muted-foreground py-8">
                 Aucune tâche pour le moment
@@ -495,15 +477,18 @@ function LeadDetailContent() {
                   <CardContent className="p-4">
                     <div className="flex items-start gap-3">
                       <button
+                        type="button"
+                        aria-label={task.status === "DONE" ? `Rouvrir ${task.title}` : `Terminer ${task.title}`}
+                        disabled={toggleTaskMutation.isPending}
                         onClick={() =>
                           toggleTaskMutation.mutate({
                             taskId: task.id,
-                            is_completed: !task.is_completed,
+                            status: task.status === "DONE" ? "TODO" : "DONE",
                           })
                         }
                         className="mt-1"
                       >
-                        {task.is_completed ? (
+                        {task.status === "DONE" ? (
                           <CheckCircle className="h-5 w-5 text-green-600" />
                         ) : (
                           <Circle className="h-5 w-5 text-muted-foreground" />
@@ -512,7 +497,7 @@ function LeadDetailContent() {
                       <div className="flex-1">
                         <p
                           className={`font-medium ${
-                            task.is_completed ? "line-through text-muted-foreground" : ""
+                            task.status === "DONE" ? "line-through text-muted-foreground" : ""
                           }`}
                         >
                           {task.title}
@@ -522,10 +507,12 @@ function LeadDetailContent() {
                             {task.description}
                           </p>
                         )}
-                        {task.due_at && (
+                        {task.due_date && (
                           <p className="text-xs text-orange-600 mt-1">
                             <Clock className="h-3 w-3 inline mr-1" />
-                            {formatRelativeDate(task.due_at)}
+                            <time dateTime={task.due_date} title={formatDateTime(task.due_date)}>
+                              {formatRelativeDate(task.due_date)}
+                            </time>
                           </p>
                         )}
                       </div>
@@ -631,21 +618,21 @@ function TaskForm({
   onSubmit: (data: Record<string, unknown>) => void;
   isLoading: boolean;
 }) {
-  const { register, handleSubmit } = useForm();
+  const { register, handleSubmit } = useForm<{ title: string; description: string; due_date: string }>();
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+    <form onSubmit={handleSubmit(({ due_date, ...task }) => onSubmit({ ...task, due_date: due_date || null }))} className="space-y-4">
       <div className="space-y-2">
         <Label htmlFor="title">Titre</Label>
-        <Input id="title" {...register("title", { required: true })} />
+        <Input id="title" required maxLength={255} {...register("title", { required: true })} />
       </div>
       <div className="space-y-2">
         <Label htmlFor="description">Description</Label>
         <Input id="description" {...register("description")} />
       </div>
       <div className="space-y-2">
-        <Label htmlFor="due_at">Date limite</Label>
-        <Input id="due_at" type="datetime-local" {...register("due_at")} />
+        <Label htmlFor="due_date">Date limite</Label>
+        <Input id="due_date" type="datetime-local" {...register("due_date")} />
       </div>
       <DialogFooter>
         <Button type="submit" disabled={isLoading}>

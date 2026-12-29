@@ -49,7 +49,7 @@ export interface Opportunity {
   title: string;
   description?: string;
   raw_content?: string;
-  source_type: SourceType;
+  source_type: Uppercase<SourceType>;
   source_config_id?: number;
   source_name?: string;
   source_email?: string;
@@ -91,29 +91,21 @@ export interface OpportunityTag {
 
 export interface OpportunityNote {
   id: number;
-  opportunity_id: number;
   author_id: number;
-  author?: User;
   content: string;
-  is_internal: boolean;
   created_at: string;
   updated_at?: string;
 }
 
 export interface OpportunityTask {
   id: number;
-  opportunity_id: number;
   title: string;
-  description?: string;
-  due_at?: string;
-  is_completed: boolean;
-  completed_at?: string;
-  assigned_to_id?: number;
-  assigned_to?: User;
-  created_by_id: number;
-  created_by?: User;
+  description: string | null;
+  due_date: string | null;
+  status: "TODO" | "IN_PROGRESS" | "DONE" | "CANCELLED";
+  completed_at: string | null;
+  assigned_to_id: number | null;
   created_at: string;
-  updated_at?: string;
 }
 
 export interface ScoreBreakdownItem {
@@ -123,8 +115,8 @@ export interface ScoreBreakdownItem {
 }
 
 export type SourceType = "rss" | "html" | "api" | "email";
-export type OpportunityCategory = "appel_offres" | "partenariat" | "sponsoring" | "privatisation" | "production" | "prestation" | "autre";
-export type OpportunityStatus = "new" | "to_qualify" | "qualified" | "in_progress" | "submitted" | "won" | "lost" | "archived";
+export type OpportunityCategory = (typeof import("./utils").OPPORTUNITY_CATEGORIES)[number]["value"];
+export type OpportunityStatus = (typeof import("./utils").OPPORTUNITY_STATUSES)[number]["value"];
 
 // User types
 export interface LinkedAccount {

@@ -67,42 +67,47 @@ export function getScoreBgColor(score: number | null | undefined): string {
 export function getStatusColor(status: string): string {
   const colors: Record<string, string> = {
     new: "bg-blue-100 text-blue-800",
-    to_qualify: "bg-yellow-100 text-yellow-800",
+    review: "bg-yellow-100 text-yellow-800",
     qualified: "bg-purple-100 text-purple-800",
+    contacted: "bg-cyan-100 text-cyan-800",
     in_progress: "bg-orange-100 text-orange-800",
     submitted: "bg-indigo-100 text-indigo-800",
     won: "bg-green-100 text-green-800",
     lost: "bg-red-100 text-red-800",
     archived: "bg-gray-100 text-gray-800",
   };
-  return colors[status] || "bg-gray-100 text-gray-800";
+  return colors[status.toLowerCase()] || "bg-gray-100 text-gray-800";
 }
 
+export const OPPORTUNITY_STATUSES = [
+  { value: "NEW", label: "Nouveau" },
+  { value: "REVIEW", label: "À qualifier" },
+  { value: "QUALIFIED", label: "Qualifié" },
+  { value: "CONTACTED", label: "Contacté" },
+  { value: "IN_PROGRESS", label: "En cours" },
+  { value: "SUBMITTED", label: "Soumis" },
+  { value: "WON", label: "Gagné" },
+  { value: "LOST", label: "Perdu" },
+  { value: "CANCELLED", label: "Annulé" },
+  { value: "ARCHIVED", label: "Archivé" },
+] as const;
+
+export const OPPORTUNITY_CATEGORIES = [
+  { value: "PUBLIC_TENDER", label: "Appel d’offres" },
+  { value: "CALL_FOR_PROJECTS", label: "Appel à projets" },
+  { value: "GRANT", label: "Aide et subvention" },
+  { value: "PARTNERSHIP", label: "Partenariat" },
+  { value: "VENUE", label: "Lieu et privatisation" },
+  { value: "SUPPLIER", label: "Prestataire" },
+  { value: "OTHER", label: "Autre" },
+] as const;
+
 export function getStatusLabel(status: string): string {
-  const labels: Record<string, string> = {
-    new: "Nouveau",
-    to_qualify: "À qualifier",
-    qualified: "Qualifié",
-    in_progress: "En cours",
-    submitted: "Soumis",
-    won: "Gagné",
-    lost: "Perdu",
-    archived: "Archivé",
-  };
-  return labels[status] || status;
+  return OPPORTUNITY_STATUSES.find(option => option.value === status.toUpperCase())?.label ?? status;
 }
 
 export function getCategoryLabel(category: string): string {
-  const labels: Record<string, string> = {
-    appel_offres: "Appel d'offres",
-    partenariat: "Partenariat",
-    sponsoring: "Sponsoring",
-    privatisation: "Privatisation",
-    production: "Production",
-    prestation: "Prestation",
-    autre: "Autre",
-  };
-  return labels[category] || category;
+  return OPPORTUNITY_CATEGORIES.find(option => option.value === category.toUpperCase())?.label ?? category;
 }
 
 export function truncate(str: string, length: number): string {
