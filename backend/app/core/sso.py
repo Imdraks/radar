@@ -6,6 +6,7 @@ import httpx
 import jwt
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, Tuple
+from urllib.parse import urlencode
 from uuid import UUID
 import logging
 
@@ -43,7 +44,8 @@ class SSOService:
             self._google_config = response.json()
             return self._google_config
     
-    def get_google_auth_url(self, redirect_uri: str, state: str, nonce: str) -> str:
+    @staticmethod
+    def get_google_auth_url(redirect_uri: str, state: str, nonce: str) -> str:
         """Generate Google OAuth authorization URL"""
         params = {
             "client_id": settings.google_client_id,
@@ -52,11 +54,9 @@ class SSOService:
             "scope": "openid email profile",
             "state": state,
             "nonce": nonce,
-            "access_type": "offline",
-            "prompt": "consent",
+            "prompt": "select_account",
         }
-        query = "&".join(f"{k}={v}" for k, v in params.items())
-        return f"https://accounts.google.com/o/oauth2/v2/auth?{query}"
+        return f"https://accounts.google.com/o/oauth2/v2/auth?{urlencode(params)}"
     
     async def exchange_google_code(self, code: str, redirect_uri: str) -> Dict[str, Any]:
         """Exchange authorization code for tokens with Google"""

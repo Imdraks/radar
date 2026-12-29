@@ -65,19 +65,6 @@ class LinkedAccountsResponse(BaseModel):
     accounts: list
 
 
-# Google Workspace scopes to request during SSO login
-GOOGLE_SSO_SCOPES = [
-    "openid",
-    "email", 
-    "profile",
-    # Google Workspace scopes for Drive, Docs, Sheets
-    "https://www.googleapis.com/auth/drive",
-    "https://www.googleapis.com/auth/documents",
-    "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/calendar.events",
-]
-
-
 # ============================================
 # GOOGLE SSO
 # ============================================
@@ -108,19 +95,7 @@ async def google_sso_init(request: Request):
     
     redirect_uri = f"{settings.backend_url}/api/v1/auth/sso/google/callback"
     
-    params = {
-        "client_id": settings.google_client_id,
-        "redirect_uri": redirect_uri,
-        "response_type": "code",
-        "scope": " ".join(GOOGLE_SSO_SCOPES),
-        "state": state,
-        "nonce": nonce,
-        "access_type": "offline",
-        "prompt": "consent",
-    }
-    
-    auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?{urlencode(params)}"
-    
+    auth_url = SSOService.get_google_auth_url(redirect_uri, state, nonce)
     return SSOInitResponse(auth_url=auth_url, state=state)
 
 
@@ -180,31 +155,12 @@ async def google_sso_callback(
             email_verified=email_verified,
             name=name,
             avatar_url=avatar_url,
-            tokens={
-                "access_token": tokens.get("access_token"),
-                "refresh_token": tokens.get("refresh_token"),
-                "id_token": id_token,
-                "expires_at": tokens.get("expires_in"),
-            }
+            tokens={},
         )
         
         # Auto-assign user to workspaces based on email invites
         from app.api.workspace import auto_assign_user_to_workspaces
         auto_assign_user_to_workspaces(db, user)
-        
-        # Also save tokens for Google Workspace (Drive, Docs, Sheets)
-        from app.core.cache import cache_set
-        cache_set(
-            f"google_workspace_tokens:{user.id}",
-            {
-                "access_token": tokens.get("access_token"),
-                "refresh_token": tokens.get("refresh_token"),
-                "expires_at": datetime.utcnow().timestamp() + tokens.get("expires_in", 3600),
-                "email": email,
-                "scopes": GOOGLE_SSO_SCOPES,
-            },
-            ttl=86400 * 30  # 30 days
-        )
         
         # Create session tokens
         session_tokens = sso_service.create_session_tokens(user, request=request)
