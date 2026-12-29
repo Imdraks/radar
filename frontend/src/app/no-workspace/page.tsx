@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { RadarLogo } from "@/components/brand/RadarBrand";
 import { Building2, Clock, LogOut, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { privacySettingsPath } from '@/lib/login-destination';
 
 export default function NoWorkspacePage() {
   const router = useRouter();
@@ -99,6 +101,7 @@ export default function NoWorkspacePage() {
               contact@radarapp.fr
             </a>
           </p>
+          <Link href={privacySettingsPath} className="block text-center text-sm text-primary underline underline-offset-4">Données et droits</Link>
         </CardContent>
       </Card>
     </div>

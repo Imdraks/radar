@@ -1,6 +1,6 @@
 'use client';
-import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/store/auth';
 import { ProtectedRoute } from '@/components/layout/ProtectedRoute';
@@ -10,17 +10,21 @@ import { TwoFactorSettings } from '@/components/settings/TwoFactorSettings';
 import { PasskeySettings } from '@/components/settings/PasskeySettings';
 import { Button } from '@/components/ui/button';
 import { mfaError } from '@/components/auth/MfaChallenge';
+import { RadarLoader } from '@/components/ui/radar-loader';
+import { privacySettingsPath, requestsPrivacy } from '@/lib/login-destination';
 
 function Setup() {
   const { user, fetchUser, logout } = useAuthStore();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const destination = requestsPrivacy(searchParams) ? privacySettingsPath : '/account/entry';
   const [choice, setChoice] = useState<'mfa' | 'passkey'>('mfa');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => { if (user && !user.must_change_password && !user.security_setup_pending) router.replace('/account/entry'); }, [user, router]);
+  useEffect(() => { if (user && !user.must_change_password && !user.security_setup_pending) router.replace(destination); }, [user, router, destination]);
   const finish = async (security: 'later' | 'configured') => {
     setBusy(true); setError('');
-    try { await api.post('/auth/account/setup/complete', { security }); await fetchUser(); router.replace('/account/entry'); }
+    try { await api.post('/auth/account/setup/complete', { security }); await fetchUser(); router.replace(destination); }
     catch (failure) { setError(mfaError(failure)); } finally { setBusy(false); }
   };
   return <main className="radar-app min-h-screen bg-background px-5 py-8 text-foreground"><div className="mx-auto max-w-2xl space-y-7">
@@ -34,4 +38,12 @@ function Setup() {
     </>}
   </div></main>;
 }
-export default function AccountSetupPage() { return <ProtectedRoute><Setup /></ProtectedRoute>; }
+export default function AccountSetupPage() {
+  return (
+    <ProtectedRoute>
+      <Suspense fallback={<RadarLoader label="Chargement de la configuration…" />}>
+        <Setup />
+      </Suspense>
+    </ProtectedRoute>
+  );
+}

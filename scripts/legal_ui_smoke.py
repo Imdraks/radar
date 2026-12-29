@@ -11,11 +11,125 @@ if urlparse(BASE).hostname not in {"localhost", "127.0.0.1"}:
     raise RuntimeError("Legal fixtures only target a local test instance")
 
 
+async def check_personal_rights(browser, method, viewport):
+    context = await browser.new_context(viewport=viewport, locale="fr-FR")
+    await context.add_init_script(
+        "localStorage.setItem('opportunities-radar-welcome-shown-v2','true');"
+        "localStorage.setItem('cookie-consent',JSON.stringify({version:'2026-11-13',"
+        "chosenAt:new Date().toISOString(),analytics:'denied'}))"
+    )
+    setup_pending = method == "password_setup"
+    session = {"access_token": "fixture-access", "refresh_token": "fixture-refresh"}
+    request_payload = {"kind": "access", "scope": "personal", "details": "Demande fictive"}
+    requests = []
+    subscription_denied = asyncio.Event()
+
+    async def api(route):
+        nonlocal setup_pending
+        url = urlparse(route.request.url)
+        path = url.path.removeprefix("/api/v1")
+        status = 200
+        if path == "/auth/setup-check":
+            data = {"needs_setup": False}
+        elif path == "/auth/sso/providers":
+            data = {"providers": [{"id": "google", "name": "Google", "enabled": True}]}
+        elif path == "/auth/sso/google/init":
+            callback = (
+                "/login#mfa_token=fixture-challenge"
+                if method == "google_mfa"
+                else "/auth/callback#access_token=fixture-access&refresh_token=fixture-refresh"
+            )
+            data = {"auth_url": BASE + callback}
+        elif path in {"/auth/mfa/trusted/complete", "/auth/mfa/options"}:
+            data = {"trusted": False, "methods": ["totp"], "destinations": {}}
+        elif path == "/auth/mfa/status":
+            data = {
+                "enabled": False, "methods": [], "destinations": {},
+                "available": {"totp": True}, "has_backup_codes": False,
+            }
+        elif path == "/auth/login" and method == "password_mfa":
+            data = {"requires_2fa": True, "temp_token": "fixture-challenge", "methods": ["totp"]}
+        elif path in {"/auth/login", "/auth/mfa/complete"}:
+            data = session
+        elif path == "/auth/browser/session":
+            data = {}
+        elif path == "/auth/me":
+            data = {
+                "id": 42, "email": "privacy@example.test", "full_name": "Compte fictif",
+                "role": "user", "is_active": True, "is_collaborator": True,
+                "security_setup_pending": setup_pending,
+            }
+        elif path == "/auth/account/setup/complete":
+            setup_pending = False
+            data = {}
+        elif path == "/auth/account/workspaces":
+            data = []
+        elif path == "/subscription/current":
+            status, data = 403, {"detail": "NO_WORKSPACE_ACCESS"}
+            subscription_denied.set()
+        elif path == "/privacy/requests":
+            if route.request.method == "POST":
+                assert not url.query, "Personal request must not target a workspace"
+                requests.append(route.request.post_data_json)
+                status, data = 201, {"id": 42}
+            else:
+                data = []
+        else:
+            data = {}
+        await route.fulfill(status=status, json=data)
+
+    await context.route("**/api/**", api)
+    await context.route("https://www.googletagmanager.com/**", lambda route: route.abort())
+    page = await context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        await page.goto(BASE + "/privacy")
+        await page.get_by_role("link", name="Données et droits", exact=True).click()
+        await expect(page).to_have_url(BASE + "/login?intent=privacy", timeout=10000)
+        if method.startswith("google"):
+            await page.get_by_role("button", name="Continuer avec Google").click()
+        else:
+            await page.get_by_label("Email", exact=True).fill("privacy@example.test")
+            await page.get_by_label("Mot de passe", exact=True).fill("Fixture-Password-Only!")
+            await page.get_by_role("button", name="Se connecter", exact=True).click()
+            if method == "password_setup":
+                await expect(page).to_have_url(BASE + "/account/setup?intent=privacy")
+                await page.get_by_role("button", name="Plus tard", exact=True).click()
+        if method.endswith("_mfa"):
+            await page.get_by_label("Code à 6 chiffres", exact=True).fill("123456")
+            await page.get_by_role("button", name="Vérifier", exact=True).click()
+        await expect(page).to_have_url(BASE + "/settings/privacy", timeout=10000)
+        await asyncio.wait_for(subscription_denied.wait(), timeout=10)
+        await expect(page.get_by_role("heading", name="Données et droits", exact=True)).to_be_visible()
+        await page.get_by_label("Précisions facultatives").fill(request_payload["details"])
+        await page.get_by_role("button", name="Enregistrer la demande").click()
+        await expect(page.get_by_role("status").filter(has_text="Demande n°42 enregistrée")).to_be_visible()
+        assert requests == [request_payload], requests
+        if method == "password_setup":
+            for entry in ["/account/workspaces", "/no-workspace"]:
+                await page.goto(BASE + entry)
+                await page.get_by_role("link", name="Données et droits", exact=True).click()
+                await expect(page.get_by_role("heading", name="Données et droits", exact=True)).to_be_visible()
+        assert not errors, errors
+        print(f"OK privacy without workspace via {method}, {viewport['width']} × {viewport['height']}")
+    finally:
+        await context.close()
+
+
 async def main():
     async with async_playwright() as p:
         browser = await p.chromium.launch(
             args=["--no-sandbox"], executable_path=os.environ.get("RADAR_BROWSER_PATH")
         )
+        for method, width, height in [
+            ("password", 1521, 722),
+            ("password_setup", 390, 844),
+            ("password_mfa", 1521, 722),
+            ("google", 1521, 722),
+            ("google_mfa", 390, 844),
+        ]:
+            await check_personal_rights(browser, method, {"width": width, "height": height})
         for width, height in [(1440, 1000), (390, 844)]:
             context = await browser.new_context(
                 viewport={"width": width, "height": height}, locale="fr-FR"
