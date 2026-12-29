@@ -932,18 +932,18 @@ export function AssetsList({
   return (
     <div className={className}>
       {/* Filters */}
-      <div className="flex items-center justify-between mb-4">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <AssetsFilters
           filters={filters}
           onFiltersChange={setFilters}
           projects={projects}
           showProjectFilter={showProjectFilter && !projectId}
-          className="flex-1"
+          className="min-w-0 flex-auto"
         />
         
         <Button
           onClick={() => setShowAddDialog(true)}
-          className="bg-purple-600 hover:bg-purple-700 ml-4"
+          className="shrink-0 bg-purple-600 hover:bg-purple-700"
         >
           <Plus className="h-4 w-4 mr-2" />
           Ajouter un asset

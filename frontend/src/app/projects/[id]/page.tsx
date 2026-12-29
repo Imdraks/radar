@@ -134,24 +134,24 @@ function ProjectHeader({
   const status = projectStatusConfig[project.status] || projectStatusConfig.active;
 
   return (
-    <div className="bg-white border border-gray-200 rounded-xl p-6 mb-6 shadow-sm">
+    <div className="bg-white border border-gray-200 rounded-xl p-4 sm:p-6 mb-6 shadow-sm">
       {/* Top row */}
-      <div className="flex items-start justify-between mb-4">
-        <div className="flex items-start gap-4">
+      <div className="flex flex-col items-start gap-4 mb-4 xl:flex-row xl:justify-between">
+        <div className="flex min-w-0 items-start gap-2 sm:gap-4">
           <Button
             variant="ghost"
             size="sm"
             onClick={() => router.push("/projects")}
-            className="text-gray-500 hover:text-gray-900 -ml-2"
+            className="shrink-0 text-gray-500 hover:text-gray-900 -ml-2"
           >
             <ArrowLeft className="h-4 w-4 mr-1" />
             Retour
           </Button>
-          <div>
-            <h1 className="text-2xl font-bold text-gray-900">{project.name}</h1>
-            <div className="flex items-center gap-3 mt-1">
+          <div className="min-w-0">
+            <h1 className="break-words text-2xl font-bold text-gray-900">{project.name}</h1>
+            <div className="flex flex-wrap items-center gap-3 mt-1">
               {project.client_name && (
-                <span className="text-gray-500">{project.client_name}</span>
+                <span className="min-w-0 break-words text-gray-500">{project.client_name}</span>
               )}
               <Badge className={`${status.color} border`}>{status.label}</Badge>
               {project.is_urgent && (
@@ -165,7 +165,7 @@ function ProjectHeader({
         </div>
 
         {/* Action buttons */}
-        <div className="flex items-center gap-2">
+        <div className="flex max-w-full flex-wrap items-center gap-2 xl:shrink-0">
           <Button
             size="sm"
             variant="outline"
@@ -214,7 +214,7 @@ function ProjectHeader({
       </div>
 
       {/* Stats row */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mt-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4 mt-4">
         {/* Deadline */}
         <div className="bg-gray-50 rounded-lg p-3">
           <div className="flex items-center gap-2 text-gray-500 text-sm mb-1">
@@ -257,7 +257,7 @@ function ProjectHeader({
               <Button
                 size="sm"
                 variant="outline"
-                className="mt-2 text-xs w-full border-purple-300 text-purple-600 hover:bg-purple-50"
+                className="mt-2 h-auto min-h-9 w-full whitespace-normal border-purple-300 text-xs text-purple-600 hover:bg-purple-50"
                 onClick={onAddDeliverable}
               >
                 <Plus className="h-3 w-3 mr-1" />
@@ -770,13 +770,13 @@ function ProductionTab({
                     className="bg-gray-50 border border-gray-200 rounded-lg p-3 hover:border-gray-300 transition-colors"
                   >
                     <div className="flex items-start justify-between">
-                      <div className="flex-1">
+                      <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <span className={priorityConfig[task.priority as keyof typeof priorityConfig]?.color || "text-gray-400"}>●</span>
-                          <span className="text-gray-900 font-medium text-sm">{task.title}</span>
+                          <span className="min-w-0 break-words text-gray-900 font-medium text-sm">{task.title}</span>
                         </div>
                         {task.description && (
-                          <p className="text-gray-400 text-xs mt-1 line-clamp-2">{task.description}</p>
+                          <p className="break-words text-gray-400 text-xs mt-1 line-clamp-2">{task.description}</p>
                         )}
                         <div className="flex items-center gap-2 mt-2">
                           {task.assignee_name && (
@@ -796,7 +796,12 @@ function ProductionTab({
 
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="sm" className="h-6 w-6 p-0">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 w-8 shrink-0 p-0"
+                            aria-label={`Actions pour ${task.title}`}
+                          >
                             <MoreHorizontal className="h-4 w-4" />
                           </Button>
                         </DropdownMenuTrigger>
@@ -1162,7 +1167,7 @@ export default function ProjectDetailPage() {
   return (
     <ProtectedRoute>
       <AppLayoutWithOnboarding>
-        <div className="p-6">
+        <div className="p-4 sm:p-6">
           <div className="max-w-7xl mx-auto">
             {/* Header */}
             <ProjectHeader
@@ -1179,7 +1184,7 @@ export default function ProjectDetailPage() {
 
             {/* Tabs */}
             <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-              <TabsList className="bg-gray-100 border border-gray-200">
+              <TabsList className="grid h-auto w-full grid-cols-2 gap-1 border border-gray-200 bg-gray-100 sm:inline-flex sm:h-10 sm:w-auto">
                 <TabsTrigger value="overview" className="data-[state=active]:bg-purple-600 data-[state=active]:text-white">
                   Vue d'ensemble
                 </TabsTrigger>
@@ -1221,16 +1226,18 @@ export default function ProjectDetailPage() {
               </DialogHeader>
               <div className="space-y-4">
                 <div>
-                  <Label>Titre</Label>
+                  <Label htmlFor="project-task-title">Titre</Label>
                   <Input
+                    id="project-task-title"
                     value={newTask.title}
                     onChange={(e) => setNewTask({ ...newTask, title: e.target.value })}
                     placeholder="Ex: Finaliser la maquette"
                   />
                 </div>
                 <div>
-                  <Label>Description</Label>
+                  <Label htmlFor="project-task-description">Description</Label>
                   <Textarea
+                    id="project-task-description"
                     value={newTask.description}
                     onChange={(e) => setNewTask({ ...newTask, description: e.target.value })}
                     placeholder="Détails de la tâche..."
@@ -1238,12 +1245,12 @@ export default function ProjectDetailPage() {
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <Label>Priorité</Label>
+                    <Label htmlFor="project-task-priority">Priorité</Label>
                     <Select
                       value={newTask.priority}
                       onValueChange={(v) => setNewTask({ ...newTask, priority: v })}
                     >
-                      <SelectTrigger>
+                      <SelectTrigger id="project-task-priority">
                         <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1254,8 +1261,9 @@ export default function ProjectDetailPage() {
                 </Select>
               </div>
               <div>
-                <Label>Due date</Label>
+                <Label htmlFor="project-task-due-date">Échéance</Label>
                 <Input
+                  id="project-task-due-date"
                   type="date"
                   value={newTask.due_date}
                   onChange={(e) => setNewTask({ ...newTask, due_date: e.target.value })}
