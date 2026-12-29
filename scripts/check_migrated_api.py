@@ -20,6 +20,7 @@ def run(engine):
     from app.db.session import create_database_engine
     from app.db.models.user import User, Role
     from app.db.models.workspace import Workspace
+    from app.db.models.agency import Client
     from app.db.models.billing import BillingClient
     from app.core.security import get_password_hash
 
@@ -62,8 +63,11 @@ def run(engine):
             siret="12345678901234",
         )
         db.add(customer)
+        crm_client = Client(workspace_id=ws.id, name="TEST pipeline customer")
+        db.add(crm_client)
         db.flush()
         customer_id = customer.id
+        crm_client_id = crm_client.id
         db.commit()
 
     api_engine = create_database_engine(engine.url)
@@ -97,6 +101,34 @@ def run(engine):
                 dossiers = client.get(path, headers=headers, follow_redirects=False)
                 assert dossiers.status_code == 200, dossiers.text
                 assert dossiers.json() == []
+
+            deal = client.post(
+                "/api/v1/agency/deals",
+                headers=headers,
+                json={
+                    "client_id": crm_client_id,
+                    "title": "TEST pipeline deal",
+                    "value": 105.75,
+                    "source": "Referral",
+                    "notes": "Initial follow-up",
+                },
+            )
+            assert deal.status_code == 200, deal.text
+            deal_path = f"/api/v1/agency/deals/{deal.json()['id']}"
+            detail = client.get(deal_path, headers=headers)
+            assert detail.status_code == 200
+            assert detail.json()["source"] == "Referral"
+            assert detail.json()["notes"] == "Initial follow-up"
+            updated = client.put(
+                deal_path,
+                headers=headers,
+                json={"status": "contacted", "value": None, "notes": None},
+            )
+            assert updated.status_code == 200, updated.text
+            assert updated.json()["status"] == "contacted"
+            assert updated.json()["value"] is None
+            assert updated.json()["notes"] is None
+            assert updated.json()["source"] == "Referral"
 
             project = client.post(
                 "/api/v1/agency/projects",
@@ -188,7 +220,7 @@ def run(engine):
             assert paid.status_code == 200, paid.text
             assert client.get(path + "/pdf", headers=headers).status_code == 200
             print(
-                "PASS migrated API: real login, project/detail, calendar and workspace export, "
+                "PASS migrated API: real login, pipeline, project/detail, calendar and workspace export, "
                 "event, invoice issue/payment/PDF, forbidden transition",
                 flush=True,
             )

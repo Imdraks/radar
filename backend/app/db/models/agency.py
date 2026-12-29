@@ -164,6 +164,7 @@ class Deal(Base):
     
     # Owner (user qui gère le deal)
     owner_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"))
+    owner: Mapped[Optional["User"]] = relationship("User", foreign_keys=[owner_id])
     
     # Source (d'où vient le lead)
     source: Mapped[Optional[str]] = mapped_column(String(100))
