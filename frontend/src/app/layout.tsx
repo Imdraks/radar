@@ -41,8 +41,9 @@ export default function RootLayout({
   return (
     <html lang="fr" suppressHydrationWarning>
       <body className={inter.className}>
-        <Providers>{children}</Providers>
-        <CookieConsent />
+        <CookieConsent>
+          <Providers>{children}</Providers>
+        </CookieConsent>
       </body>
     </html>
   );

@@ -1,13 +1,34 @@
 "use client";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import Script from "next/script";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import legal from "@/config/legal.json";
 import { analyticsId, CONSENT_VERSION, consentExpiresAt, readConsent, type ConsentState } from "@/lib/consent";
+import { cn } from "@/lib/utils";
 
 const consentKey = "cookie-consent";
 const maxTimeoutMs = 2_147_483_647;
+const preferencesPanelId = "radar-cookie-choices";
+const CookiePreferencesContext = createContext<{
+  expanded: boolean;
+  open: (trigger: HTMLButtonElement) => void;
+} | null>(null);
+
+export function CookiePreferencesButton({ children, className }: { children: ReactNode; className: string }) {
+  const preferences = useContext(CookiePreferencesContext);
+  if (!preferences) return null;
+
+  return <button
+    type="button"
+    aria-label="Préférences cookies"
+    title="Préférences cookies"
+    aria-expanded={preferences.expanded}
+    aria-controls={preferences.expanded ? preferencesPanelId : undefined}
+    className={cn("focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary", className)}
+    onClick={event => preferences.open(event.currentTarget)}
+  >{children}</button>;
+}
 
 function setAnalyticsDisabled(disabled: boolean) {
   if (analyticsId) Reflect.set(window, `ga-disable-${analyticsId}`, disabled);
@@ -27,11 +48,13 @@ function revokeAnalytics() {
   clearAnalyticsCookies();
 }
 
-export default function CookieConsent() {
+export default function CookieConsent({ children }: { children: ReactNode }) {
   const [consent,setConsent]=useState<ConsentState|null>(null);
   const [visible,setVisible]=useState(false);
   const [details,setDetails]=useState(false);
   const [analytics,setAnalytics]=useState(false);
+  const panel = useRef<HTMLElement>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (!analyticsId) {
       clearAnalyticsCookies();
@@ -96,6 +119,26 @@ export default function CookieConsent() {
     };
   }, [consent]);
 
+  function openPreferences(trigger: HTMLButtonElement) {
+    if (visible) {
+      panel.current?.focus();
+      return;
+    }
+    opener.current = trigger;
+    setAnalytics(consent?.analytics === "granted");
+    setVisible(true);
+  }
+
+  useEffect(() => {
+    if (!opener.current) return;
+    if (visible) {
+      panel.current?.focus();
+    } else {
+      opener.current.focus();
+      opener.current = null;
+    }
+  }, [visible]);
+
   const save = (granted: boolean) => {
     if (!granted) revokeAnalytics();
     const value: ConsentState = {
@@ -114,11 +157,15 @@ export default function CookieConsent() {
   };
 
   const choiceClass="radar-button rounded-lg border border-primary/25 bg-background px-4 py-2 text-sm font-medium text-foreground hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary";
-  if (!analyticsId) return null;
+  if (!analyticsId) return children;
 
-  return <>
+  return <CookiePreferencesContext.Provider value={{ expanded: visible, open: openPreferences }}>
+    {children}
     <ConsentAnalytics consent={consent}/>
-    {!visible ? <button type="button" onClick={()=>{setAnalytics(consent?.analytics==="granted");setVisible(true);}} className="radar-cookie-preferences fixed bottom-2 right-3 z-50 rounded border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-sm">Préférences cookies</button> : <aside aria-label="Choix des cookies" className="fixed bottom-0 left-0 right-0 z-[9999] max-h-dvh overflow-y-auto overscroll-contain p-4">
+    <CookiePreferencesButton className={`radar-cookie-preferences fixed bottom-2 right-3 z-50 rounded border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-sm ${visible ? "hidden" : ""}`}>
+      Préférences cookies
+    </CookiePreferencesButton>
+    {visible && <aside id={preferencesPanelId} ref={panel} tabIndex={-1} aria-label="Choix des cookies" className="fixed bottom-0 left-0 right-0 z-[9999] max-h-dvh overflow-y-auto overscroll-contain p-4">
     <div className="mx-auto max-w-2xl rounded-2xl border bg-popover p-5 text-popover-foreground shadow-xl">
       <h2 className="font-semibold">Respect de votre vie privée</h2>
       <p className="mt-2 text-sm leading-relaxed">Le fonctionnement et la sécurité utilisent des stockages nécessaires. Avec votre accord uniquement, Google Analytics mesure l’audience de l’accueil public et de la page des offres. Refuser ne limite pas l’accès. Le choix est valable six mois et peut être retiré à tout moment.</p>
@@ -132,7 +179,7 @@ export default function CookieConsent() {
       <p className="mt-3 text-xs"><Link className="underline" href="/cookies">Cookies et durées</Link> · <Link className="underline" href="/privacy">Confidentialité et destinataires</Link></p>
     </div>
   </aside>}
-  </>;
+  </CookiePreferencesContext.Provider>;
 }
 
 function ConsentAnalytics({ consent }: { consent: ConsentState | null }) {

@@ -4,7 +4,7 @@ import { GlobalSearch } from '@/components/production-tools';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Menu, LogOut, ChevronLeft, ChevronRight, Building2, ShieldCheck, BookOpen } from 'lucide-react';
+import { Menu, LogOut, ChevronLeft, ChevronRight, Building2, ShieldCheck, BookOpen, Cookie } from 'lucide-react';
 import { Portal as TooltipPortal } from '@radix-ui/react-tooltip';
 import { useAuthStore } from '@/store/auth';
 import { useSubscriptionStore, selectedWorkspace, navigationMatches } from '@/store/subscriptionStore';
@@ -21,6 +21,7 @@ import { RadarLogo } from '@/components/brand/RadarBrand';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { LegacyToolNotice } from '@/components/product/LegacyTools';
 import { privacySettingsPath } from '@/lib/login-destination';
+import { CookiePreferencesButton } from '@/components/CookieConsent';
 
 function SidebarHint({ label, compact, children }: { label: string; compact: boolean; children: React.ReactElement }) {
   if (!compact) return children;
@@ -109,7 +110,18 @@ function AppLayoutInner({ children }: { children: React.ReactNode }) {
           </Sheet>
           <div className="flex min-w-0 items-center gap-2 text-sm"><span className="hidden text-muted-foreground sm:inline">{activeSection || 'Votre espace'}</span><ChevronRight size={14} className="hidden shrink-0 text-muted-foreground/60 sm:block" /><span className="truncate font-medium">{activeContext?.label || activeItem?.label || 'Radar'}</span></div>
         </div>
-        <div className="flex shrink-0 items-center gap-0.5 sm:gap-1"><BackgroundTasksIndicator /><NotificationCenter /><Button asChild variant="ghost" size="icon"><Link href="/doc" aria-label="Documentation Radar" title="Documentation Radar"><BookOpen size={19} /></Link></Button><OnboardingTrigger /><GlobalSearch /><ThemeToggle /><Link href="/settings" aria-label="Paramètres du compte" className="ml-1 hidden h-8 w-8 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary sm:flex">{initials}</Link></div>
+        <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+          <BackgroundTasksIndicator />
+          <NotificationCenter />
+          <Button asChild variant="ghost" size="icon"><Link href="/doc" aria-label="Documentation Radar" title="Documentation Radar"><BookOpen size={19} /></Link></Button>
+          <OnboardingTrigger />
+          <GlobalSearch />
+          <CookiePreferencesButton className="hidden h-10 w-10 items-center justify-center rounded-md hover:bg-accent hover:text-accent-foreground lg:inline-flex">
+            <Cookie size={19} aria-hidden="true" />
+          </CookiePreferencesButton>
+          <ThemeToggle />
+          <Link href="/settings" aria-label="Paramètres du compte" className="ml-1 hidden h-8 w-8 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary sm:flex">{initials}</Link>
+        </div>
       </header>
       <main id="radar-main" tabIndex={-1} aria-busy={requiresWorkspaceSubscription && (!subscriptionRequested || isLoading)} className="radar-content mx-auto max-w-[1520px] px-4 py-6 pb-28 outline-none sm:px-8 sm:py-8 lg:px-10 lg:pb-10">
         {requiresWorkspaceSubscription && isLoading ? <div className="flex justify-center rounded-2xl border bg-card px-6 py-12"><RadarLoader label="Chargement de votre espace…" /></div> : requiresWorkspaceSubscription && error ? <div role="alert" className="rounded-2xl border bg-card p-6"><p>{error}</p><Link href="/account/workspaces" className="mt-4 mr-4 inline-block text-sm text-primary underline">Choisir un autre espace</Link><Button onClick={() => fetchSubscription(selectedWorkspace())} variant="outline" className="mt-4">Réessayer</Button></div> : <RouteGuard pathname={pathname}>
