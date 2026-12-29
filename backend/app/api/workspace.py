@@ -2,7 +2,7 @@
 Workspace API - Multi-user workspace management
 """
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import func
@@ -701,6 +701,7 @@ def get_user_workspace_role(db: Session, user_id: int, workspace_id: int) -> Opt
 @router.get("/{workspace_id}/invites", response_model=WorkspaceInviteListResponse)
 async def list_workspace_invites(
     workspace_id: int,
+    response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -715,7 +716,8 @@ async def list_workspace_invites(
     invites = db.query(WorkspaceInvite).filter(
         WorkspaceInvite.workspace_id == workspace_id
     ).order_by(WorkspaceInvite.created_at.desc()).all()
-    
+
+    response.headers["Cache-Control"] = "no-store"
     return WorkspaceInviteListResponse(
         items=[WorkspaceInviteResponse(
             id=inv.id,
@@ -811,11 +813,13 @@ async def remove_workspace_invite(
     invite = db.query(WorkspaceInvite).filter(
         WorkspaceInvite.id == invite_id,
         WorkspaceInvite.workspace_id == workspace_id
-    ).first()
+    ).with_for_update().first()
     
     if not invite:
         raise HTTPException(status_code=404, detail="Invite not found")
-    
+    if invite.claimed:
+        raise HTTPException(status_code=409, detail="Cette invitation a déjà été utilisée. Retirez le membre depuis la liste de l’équipe pour révoquer son accès.")
+
     db.delete(invite)
     db.commit()
 
@@ -957,7 +961,7 @@ def auto_assign_user_to_workspaces(db: Session, user: User) -> List[int]:
     invites = db.query(WorkspaceInvite).filter(
         WorkspaceInvite.email == user.email.lower(),
         WorkspaceInvite.claimed == False
-    ).all()
+    ).order_by(WorkspaceInvite.workspace_id).with_for_update().all()
     
     workspace_ids = []
     

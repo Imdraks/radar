@@ -2,6 +2,7 @@
 import { workspaceFetch } from "@/lib/workspace-fetch";
 
 import { useState, useEffect } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/store/auth';
 import {
   Settings,
@@ -26,7 +27,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { googleWorkspaceApi } from '@/lib/api';
+import { api, googleWorkspaceApi } from '@/lib/api';
+import { clientError } from '@/lib/platform-clients';
 import { Badge } from '@/components/ui/badge';
 import {
   Dialog,
@@ -75,6 +77,13 @@ interface Workspace {
   members: WorkspaceMember[];
 }
 
+interface WorkspaceInvitation {
+  id: number;
+  email: string;
+  role: 'admin' | 'member' | 'viewer';
+  claimed: boolean;
+}
+
 const roleLabels: Record<string, string> = {
   owner: 'Propriétaire',
   admin: 'Admin',
@@ -91,6 +100,7 @@ const roleColors: Record<string, string> = {
 
 export default function WorkspaceSettingsPage() {
   const { user } = useAuthStore();
+  const queryClient = useQueryClient();
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -198,34 +208,19 @@ export default function WorkspaceSettingsPage() {
   };
 
   const handleInvite = async () => {
-    if (!workspace || !inviteEmail) return;
+    const email = inviteEmail.trim();
+    if (!workspace || !email) return;
     setInviting(true);
-    
-    try {
-      const token = localStorage.getItem('access_token');
-      const res = await workspaceFetch(`/api/v1/workspaces/${workspace.id}/invites`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          email: inviteEmail,
-          role: inviteRole,
-        }),
-      });
 
-      if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.detail || 'Erreur d\'invitation');
-      }
-      
-      toast.success(`Adresse ${inviteEmail} autorisée à rejoindre ce workspace`);
+    try {
+      await api.post(`/workspaces/${workspace.id}/invites`, { email, role: inviteRole });
       setInviteOpen(false);
       setInviteEmail('');
-      fetchWorkspace();
-    } catch (err: any) {
-      toast.error(err.message);
+      setInviteRole('member');
+      await queryClient.invalidateQueries({ queryKey: ['workspace-invitations', workspace.id] });
+      toast.success(`Invitation enregistrée pour ${email}`);
+    } catch (error) {
+      toast.error(clientError(error));
     } finally {
       setInviting(false);
     }
@@ -323,6 +318,25 @@ export default function WorkspaceSettingsPage() {
   const isOwnerOrAdmin = workspace?.owner_user_id === user?.id || workspace?.members.find(
     m => m.user_id === user?.id && ['owner', 'admin'].includes(m.role)
   );
+
+  const invitations = useQuery({
+    queryKey: ['workspace-invitations', workspace?.id, user?.id],
+    enabled: Boolean(workspace && user && isOwnerOrAdmin),
+    queryFn: async ({ signal }) => {
+      const { data } = await api.get<{ items: WorkspaceInvitation[] }>(
+        `/workspaces/${workspace?.id}/invites`, { signal },
+      );
+      return data.items.filter(invitation => !invitation.claimed);
+    },
+  });
+  const cancelInvitation = useMutation({
+    mutationFn: ({ workspaceId, invitationId }: { workspaceId: number; invitationId: number }) =>
+      api.delete(`/workspaces/${workspaceId}/invites/${invitationId}`),
+    onSuccess: () => toast.success('Invitation annulée'),
+    onError: (error) => toast.error(clientError(error)),
+    onSettled: (_, __, { workspaceId }) =>
+      queryClient.invalidateQueries({ queryKey: ['workspace-invitations', workspaceId] }),
+  });
 
   if (loading) {
     return (
@@ -627,8 +641,9 @@ export default function WorkspaceSettingsPage() {
                     </DialogHeader>
                     <div className="space-y-4 py-4">
                       <div className="space-y-2">
-                        <Label>Email</Label>
+                        <Label htmlFor="workspace-invitation-email">Email</Label>
                         <Input
+                          id="workspace-invitation-email"
                           type="email"
                           value={inviteEmail}
                           onChange={(e) => setInviteEmail(e.target.value)}
@@ -636,9 +651,9 @@ export default function WorkspaceSettingsPage() {
                         />
                       </div>
                       <div className="space-y-2">
-                        <Label>Rôle</Label>
-                        <Select value={inviteRole} onValueChange={(v: any) => setInviteRole(v)}>
-                          <SelectTrigger>
+                        <Label htmlFor="workspace-invitation-role">Rôle</Label>
+                        <Select value={inviteRole} onValueChange={value => setInviteRole(value as WorkspaceInvitation['role'])}>
+                          <SelectTrigger id="workspace-invitation-role">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -736,6 +751,49 @@ export default function WorkspaceSettingsPage() {
               </Table>
             </CardContent>
           </Card>
+          {isOwnerOrAdmin && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Invitations en attente</CardTitle>
+              </CardHeader>
+              <CardContent>
+                {invitations.isLoading ? (
+                  <p role="status" className="text-sm text-muted-foreground">Chargement des invitations…</p>
+                ) : invitations.isError ? (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <p role="alert" className="text-sm text-destructive">Impossible de charger les invitations.</p>
+                    <Button variant="outline" size="sm" onClick={() => void invitations.refetch()}>Réessayer</Button>
+                  </div>
+                ) : invitations.data?.length ? (
+                  <ul className="divide-y">
+                    {invitations.data.map(invitation => (
+                      <li key={invitation.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                        <div className="min-w-0">
+                          <p className="break-all text-sm font-medium">{invitation.email}</p>
+                          <p className="text-sm text-muted-foreground">{roleLabels[invitation.role]}</p>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={cancelInvitation.isPending}
+                          aria-label={`Annuler l’invitation de ${invitation.email}`}
+                          onClick={() => cancelInvitation.mutate({
+                            workspaceId: workspace.id,
+                            invitationId: invitation.id,
+                          })}
+                        >
+                          Annuler
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-muted-foreground">Aucune invitation en attente.</p>
+                )}
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
       </Tabs>
     </div>
