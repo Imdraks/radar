@@ -3,29 +3,37 @@ Opportunities endpoints
 """
 from datetime import datetime
 from decimal import Decimal
+from io import StringIO
 from typing import Optional, List
 from uuid import UUID
+import csv
 import math
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi.responses import Response
 from sqlalchemy import func, and_, or_, desc
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.db.models.user import User
+from app.db.models.workspace import Workspace
 from app.db.models.opportunity import (
     Opportunity, OpportunityNote, OpportunityTask, OpportunityTag,
     OpportunityStatus, OpportunityCategory, SourceType, TaskStatus
 )
 from app.schemas.opportunity import (
-    OpportunityResponse, OpportunityListResponse, OpportunityUpdate,
+    OpportunityResponse, OpportunityListResponse, OpportunityListItem, OpportunityUpdate,
+    OpportunityBulkUpdate, OpportunitySelection,
     NoteCreate, NoteResponse,
     TaskCreate, TaskUpdate, TaskResponse,
     BudgetStatsResponse
 )
 from app.api.deps import require_bizdev, require_admin, require_workspace_member, get_user_workspace_id
+from app.api.tags_comments import Tag, add_favorites, opportunity_tags as custom_opportunity_tags
 
 router = APIRouter(prefix="/opportunities", tags=["opportunities"])
+export_router = APIRouter(prefix="/opportunities", tags=["opportunities"])
 
 
 @router.get("", response_model=OpportunityListResponse)
@@ -140,13 +148,94 @@ def list_opportunities(
     # Apply pagination
     offset = (page - 1) * size
     items = query.offset(offset).limit(size).all()
+
+    labels = {item.id: [] for item in items}
+    if items:
+        rows = db.query(custom_opportunity_tags.c.opportunity_id, Tag.id, Tag.name).join(
+            Tag, Tag.id == custom_opportunity_tags.c.tag_id
+        ).filter(
+            custom_opportunity_tags.c.opportunity_id.in_(labels),
+            Tag.workspace_id == ws_id,
+            Tag.user_id == current_user.id,
+        ).order_by(Tag.name, Tag.id).all()
+        for lead_id, tag_id, name in rows:
+            labels[lead_id].append({"id": tag_id, "name": name})
     
     return OpportunityListResponse(
-        items=items,
+        items=[
+            OpportunityListItem(**OpportunityResponse.model_validate(item).model_dump(), tags=labels[item.id])
+            for item in items
+        ],
         total=total,
         page=page,
         size=size,
         pages=math.ceil(total / size) if total > 0 else 0,
+    )
+
+
+def selected_opportunities(db: Session, workspace_id: int, ids: list[int]) -> list[Opportunity]:
+    unique_ids = list(dict.fromkeys(ids))
+    rows = db.query(Opportunity).filter(
+        Opportunity.workspace_id == workspace_id, Opportunity.id.in_(unique_ids)
+    ).all()
+    if len(rows) != len(unique_ids):
+        raise HTTPException(404, "La sélection contient des leads indisponibles.")
+    by_id = {row.id: row for row in rows}
+    return [by_id[lead_id] for lead_id in unique_ids]
+
+
+@router.post("/bulk-update")
+def bulk_update_opportunities(
+    payload: OpportunityBulkUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_workspace_member),
+):
+    if not (payload.status or payload.tag_name or payload.favorite):
+        raise HTTPException(422, "Choisissez une action.")
+
+    workspace_id = current_user.workspace_id
+    leads = selected_opportunities(db, workspace_id, payload.ids)
+    lead_ids = [lead.id for lead in leads]
+    if payload.status:
+        for lead in leads:
+            lead.status = payload.status
+    if payload.tag_name:
+        # Concurrent batches using the same label share the workspace lock.
+        db.query(Workspace.id).filter_by(id=workspace_id).with_for_update().one()
+        tag = db.query(Tag).filter(
+            Tag.workspace_id == workspace_id, Tag.user_id == current_user.id,
+            func.lower(Tag.name) == payload.tag_name.lower(),
+        ).order_by(Tag.id).first()
+        if not tag:
+            tag = Tag(name=payload.tag_name, workspace_id=workspace_id, user_id=current_user.id)
+            db.add(tag)
+            db.flush()
+        db.execute(insert(custom_opportunity_tags).values([
+            {"opportunity_id": lead_id, "tag_id": tag.id} for lead_id in lead_ids
+        ]).on_conflict_do_nothing())
+    if payload.favorite:
+        add_favorites(db, workspace_id, current_user.id, lead_ids)
+    db.commit()
+    return {"count": len(lead_ids)}
+
+
+@export_router.post("/export.csv")
+def export_selection(
+    payload: OpportunitySelection,
+    db: Session = Depends(get_db),
+    workspace_id: int = Depends(get_user_workspace_id),
+):
+    leads = selected_opportunities(db, workspace_id, payload.ids)
+    output = StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(("Titre", "Statut", "Score", "Budget"))
+    for lead in leads:
+        # Spreadsheet applications should open imported titles as text.
+        title = "'" + lead.title if lead.title.lstrip().startswith(("=", "+", "-", "@")) else lead.title
+        writer.writerow((title, lead.status.value if lead.status else "", lead.score, lead.budget_amount))
+    return Response(
+        output.getvalue().encode("utf-8-sig"), media_type="text/csv",
+        headers={"Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="leads-export.csv"'},
     )
 
 

@@ -1,7 +1,6 @@
 "use client";
 
 import { RadarSpinner } from '@/components/ui/radar-loader';
-import { workspaceFetch } from "@/lib/workspace-fetch";
 
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -66,14 +65,18 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { opportunitiesApi, api } from "@/lib/api";
 import { toast } from "sonner";
 import { useFiltersStore } from "@/store/filters";
+import { useAuthStore } from "@/store/auth";
+import { useSubscriptionStore } from "@/store/subscriptionStore";
 import {
   formatCurrency,
   formatDate,
@@ -84,11 +87,13 @@ import {
   getScoreColor,
   getScoreBgColor,
   truncate,
+  OPPORTUNITY_STATUSES,
 } from "@/lib/utils";
-import type { Opportunity, PaginatedResponse } from "@/lib/types";
+import type { Opportunity, OpportunityStatus, PaginatedResponse } from "@/lib/types";
 
 // View modes
 type ViewMode = "list" | "table" | "kanban" | "calendar" | "map";
+type BulkAction = { status: OpportunityStatus } | { tag_name: string } | { favorite: true } | { export: true };
 
 // Tags colors
 const TAG_COLORS = [
@@ -106,12 +111,17 @@ function LeadsContent() {
   const { filters, page, perPage, setFilters, setPage, setPerPage } = useFiltersStore();
   const [viewMode, setViewMode] = useState<ViewMode>("list");
   const [selectedLeads, setSelectedLeads] = useState<Set<number>>(new Set());
-  const [favorites, setFavorites] = useState<Set<number>>(new Set());
+  const [bulkDialog, setBulkDialog] = useState<"status" | "tag" | null>(null);
+  const [bulkStatus, setBulkStatus] = useState<OpportunityStatus>("IN_PROGRESS");
+  const [tagName, setTagName] = useState("");
   const sortOrder = filters.sort_order ?? "desc";
   const queryClient = useQueryClient();
+  const userId = useAuthStore(state => state.user?.id);
+  const workspaceId = useSubscriptionStore(state => state.subscription?.workspace_id);
+  const favoritesKey = ["favorites", userId, workspaceId];
 
   const { data, isLoading, error } = useQuery<PaginatedResponse<Opportunity>>({
-    queryKey: ["leads", filters, page, perPage],
+    queryKey: ["leads", userId, workspaceId, filters, page, perPage],
     queryFn: () =>
       opportunitiesApi.getAll({
         q: filters.search,
@@ -132,115 +142,84 @@ function LeadsContent() {
       }),
   });
 
-  // Load favorites
-  const { data: favoritesData } = useQuery({
-    queryKey: ["favorites"],
-    queryFn: async () => {
-      try {
-        const token = localStorage.getItem("access_token");
-        if (!token) return new Set<number>();
-        
-        const response = await workspaceFetch("/api/v1/favorites", {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (response.ok) {
-          const data = await response.json();
-          // Backend returns array of IDs directly [1, 2, 3]
-          return new Set<number>(data);
-        }
-      } catch (e) {
-        console.error("Error loading favorites:", e);
-      }
-      return new Set<number>();
-    },
+  const { data: favorites = new Set<number>() } = useQuery({
+    queryKey: favoritesKey,
+    queryFn: async () => new Set((await api.get<number[]>("/favorites")).data),
     staleTime: 60000,
   });
 
-  // Toggle favorite
-  const toggleFavorite = async (id: number, e: React.MouseEvent) => {
+  const favoriteMutation = useMutation({
+    mutationFn: async (id: number) => {
+      if (favorites.has(id)) await api.delete(`/favorites/${id}`);
+      else await api.post(`/favorites/${id}`);
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: favoritesKey }),
+    onError: () => toast.error("Le favori n’a pas pu être modifié."),
+  });
+
+  const toggleFavorite = (id: number, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    
-    const isFav = favorites.has(id);
-    const newFavorites = new Set(favorites);
-    
-    if (isFav) {
-      newFavorites.delete(id);
-    } else {
-      newFavorites.add(id);
-    }
-    setFavorites(newFavorites);
-    
-    try {
-      const token = localStorage.getItem("access_token");
-      await workspaceFetch(`/api/v1/favorites/opportunity/${id}`, {
-        method: isFav ? "DELETE" : "POST",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-    } catch (e) {
-      // Revert on error
-      setFavorites(favorites);
-    }
+    if (!favoriteMutation.isPending) favoriteMutation.mutate(id);
   };
 
   // Selection handlers
   const toggleSelect = (id: number, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const newSelected = new Set(selectedLeads);
-    if (newSelected.has(id)) {
-      newSelected.delete(id);
-    } else {
-      newSelected.add(id);
-    }
-    setSelectedLeads(newSelected);
+    setSelectedLeads(current => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   const selectAll = () => {
-    if (data?.items) {
-      if (selectedLeads.size === data.items.length) {
-        setSelectedLeads(new Set());
-      } else {
-        setSelectedLeads(new Set(data.items.map((l) => l.id)));
+    const ids = data?.items.map(lead => lead.id) ?? [];
+    setSelectedLeads(current => {
+      const next = new Set(current);
+      const pageSelected = ids.every(id => next.has(id));
+      for (const id of ids) {
+        if (pageSelected) next.delete(id);
+        else next.add(id);
       }
-    }
+      return next;
+    });
   };
 
-  // Bulk actions
-  const handleBulkAction = async (action: string) => {
-    if (selectedLeads.size === 0) return;
-    
-    const ids = Array.from(selectedLeads).map(String);
-    try {
-      if (action === "status") {
-        await api.post("/leads/bulk-update", { ids, status: "IN_PROGRESS" });
-        toast.success(`${ids.length} lead(s) passé(s) en cours`);
-      } else if (action === "tag") {
-        await api.post("/leads/bulk-update", { ids, tags_add: ["important"] });
-        toast.success(`Tag ajouté à ${ids.length} lead(s)`);
-      } else if (action === "favorite") {
-        await api.post("/leads/bulk-update", { ids, tags_add: ["favori"] });
-        toast.success(`${ids.length} lead(s) ajouté(s) aux favoris`);
-      } else if (action === "export") {
-        const csv = data?.items
-          ?.filter((l) => selectedLeads.has(l.id))
-          .map((l) => `${l.title},${l.status},${l.score},${l.budget_amount || ""}`)
-          .join("\n");
-        const blob = new Blob([`Titre,Statut,Score,Budget\n${csv}`], { type: "text/csv" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "leads-export.csv";
-        a.click();
+  const bulkMutation = useMutation({
+    mutationFn: async ({ ids, action }: { ids: number[]; action: BulkAction }) => {
+      if ("export" in action) {
+        const { data: csv } = await api.post<Blob>("/opportunities/export.csv", { ids }, { responseType: "blob" });
+        const url = URL.createObjectURL(csv);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "leads-export.csv";
+        link.click();
         URL.revokeObjectURL(url);
-        toast.success(`${ids.length} lead(s) exporté(s)`);
+        return "Export CSV téléchargé.";
       }
-    } catch {
-      toast.error("Erreur lors de l'action groupée");
+      await api.post("/opportunities/bulk-update", { ids, ...action });
+      if ("favorite" in action) return "Favoris enregistrés.";
+      if ("status" in action) return "Statut enregistré pour les leads sélectionnés.";
+      return "Tag ajouté aux leads sélectionnés.";
+    },
+    onSuccess: async (message, { ids, action }) => {
+      const processed = new Set(ids);
+      setSelectedLeads(current => new Set([...current].filter(id => !processed.has(id))));
+      setBulkDialog(null);
+      toast.success(message);
+      if ("favorite" in action) await queryClient.invalidateQueries({ queryKey: favoritesKey });
+      if (!("export" in action)) await queryClient.invalidateQueries({ queryKey: ["leads"] });
+    },
+    onError: () => toast.error("L’action groupée a échoué. Vérifiez la sélection et réessayez."),
+  });
+
+  const handleBulkAction = (action: BulkAction) => {
+    if (selectedLeads.size && !bulkMutation.isPending) {
+      bulkMutation.mutate({ ids: [...selectedLeads], action });
     }
-    
-    setSelectedLeads(new Set());
-    queryClient.invalidateQueries({ queryKey: ["leads"] });
   };
 
   // Calculate KPIs from data
@@ -317,27 +296,63 @@ function LeadsContent() {
           {selectedLeads.size > 0 && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm">
+                <Button variant="outline" size="sm" disabled={bulkMutation.isPending}>
                   {selectedLeads.size} sélectionné(s)
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent>
-                <DropdownMenuItem onClick={() => handleBulkAction("tag")}>
+                <DropdownMenuItem onSelect={() => { setTagName(""); setBulkDialog("tag"); }}>
                   <Tag className="h-4 w-4 mr-2" /> Ajouter un tag
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => handleBulkAction("status")}>
+                <DropdownMenuItem onSelect={() => setBulkDialog("status")}>
                   <CheckSquare className="h-4 w-4 mr-2" /> Changer le statut
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => handleBulkAction("favorite")}>
+                <DropdownMenuItem onSelect={() => handleBulkAction({ favorite: true })}>
                   <Star className="h-4 w-4 mr-2" /> Ajouter aux favoris
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => handleBulkAction("export")}>
-                  <Download className="h-4 w-4 mr-2" /> Exporter
+                <DropdownMenuItem onSelect={() => handleBulkAction({ export: true })}>
+                  <Download className="h-4 w-4 mr-2" /> Exporter en CSV
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           )}
+
+          <Dialog open={bulkDialog !== null} onOpenChange={open => {
+            if (!open && !bulkMutation.isPending) setBulkDialog(null);
+          }}>
+            <DialogContent closeLabel="Fermer" className="rounded-xl w-[calc(100%-2rem)]">
+              <DialogHeader>
+                <DialogTitle>{bulkDialog === "status" ? "Changer le statut" : "Ajouter un tag"}</DialogTitle>
+                <DialogDescription>Action sur {selectedLeads.size} lead(s) sélectionné(s).</DialogDescription>
+              </DialogHeader>
+              <form className="space-y-4" onSubmit={event => {
+                event.preventDefault();
+                if (bulkDialog === "status") handleBulkAction({ status: bulkStatus });
+                else if (tagName.trim()) handleBulkAction({ tag_name: tagName.trim() });
+              }}>
+                {bulkDialog === "status" ? (
+                  <div className="space-y-2">
+                    <Label htmlFor="lead-bulk-status">Nouveau statut</Label>
+                    <select id="lead-bulk-status" value={bulkStatus} className="block w-full rounded-md border bg-background p-2"
+                      onChange={event => setBulkStatus(event.target.value as OpportunityStatus)}>
+                      {OPPORTUNITY_STATUSES.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <Label htmlFor="lead-bulk-tag">Nom du tag</Label>
+                    <Input id="lead-bulk-tag" autoFocus required maxLength={100} value={tagName}
+                      onChange={event => setTagName(event.target.value)} />
+                  </div>
+                )}
+                <DialogFooter>
+                  <Button type="button" variant="outline" disabled={bulkMutation.isPending} onClick={() => setBulkDialog(null)}>Annuler</Button>
+                  <Button type="submit" disabled={bulkMutation.isPending || (bulkDialog === "tag" && !tagName.trim())}>Appliquer</Button>
+                </DialogFooter>
+              </form>
+            </DialogContent>
+          </Dialog>
 
           {/* Sort */}
           <DropdownMenu>
@@ -405,7 +420,7 @@ function LeadsContent() {
               {/* Select All */}
               <div className="flex items-center gap-2 px-2">
                 <Checkbox 
-                  checked={selectedLeads.size === data?.items.length && data?.items.length > 0}
+                  checked={Boolean(data?.items.length && data.items.every(lead => selectedLeads.has(lead.id)))}
                   onCheckedChange={selectAll}
                 />
                 <span className="text-sm text-muted-foreground">Tout sélectionner</span>
@@ -417,7 +432,7 @@ function LeadsContent() {
                     key={lead.id} 
                     lead={lead} 
                     isSelected={selectedLeads.has(lead.id)}
-                    isFavorite={favorites.has(lead.id) || (favoritesData?.has(lead.id) ?? false)}
+                    isFavorite={favorites.has(lead.id)}
                     onToggleSelect={toggleSelect}
                     onToggleFavorite={toggleFavorite}
                   />
@@ -534,6 +549,15 @@ interface LeadCardProps {
   onToggleFavorite: (id: number, e: React.MouseEvent) => void;
 }
 
+function LeadLabels({ labels }: { labels: Opportunity["tags"] }) {
+  if (!labels?.length) return null;
+  return <ul aria-label="Tags" className="mt-1 flex flex-wrap gap-1">
+    {labels.map(label => <li key={label.id}>
+      <Badge variant="outline" className={TAG_COLORS[label.id % TAG_COLORS.length]}>{label.name}</Badge>
+    </li>)}
+  </ul>;
+}
+
 function LeadCard({ lead, isSelected, isFavorite, onToggleSelect, onToggleFavorite }: LeadCardProps) {
   const handleExternalClick = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -567,7 +591,7 @@ function LeadCard({ lead, isSelected, isFavorite, onToggleSelect, onToggleFavori
             <div className="flex flex-col items-center gap-2">
               {/* Checkbox */}
               <div onClick={(e) => onToggleSelect(lead.id, e)}>
-                <Checkbox checked={isSelected} />
+                <Checkbox checked={isSelected} aria-label={`Sélectionner ${lead.title}`} />
               </div>
               
               {/* Score */}
@@ -581,6 +605,8 @@ function LeadCard({ lead, isSelected, isFavorite, onToggleSelect, onToggleFavori
               
               {/* Favorite */}
               <button 
+                type="button"
+                aria-label={isFavorite ? `Retirer ${lead.title} des favoris` : `Ajouter ${lead.title} aux favoris`}
                 onClick={(e) => onToggleFavorite(lead.id, e)}
                 className="p-1 hover:bg-muted rounded-full transition-colors"
               >
@@ -620,6 +646,7 @@ function LeadCard({ lead, isSelected, isFavorite, onToggleSelect, onToggleFavori
                   <p className="text-xs sm:text-sm text-muted-foreground line-clamp-2 mt-1">
                     {truncate(cleanDescription(lead.description), 200)}
                   </p>
+                <LeadLabels labels={lead.tags} />
                 </div>
 
                 {/* Actions */}
@@ -726,7 +753,7 @@ function LeadsTable({ leads, selectedLeads, favorites, onToggleSelect, onToggleF
             <tr>
               <th className="p-3 text-left">
                 <Checkbox 
-                  checked={selectedLeads.size === leads.length && leads.length > 0}
+                  checked={leads.length > 0 && leads.every(lead => selectedLeads.has(lead.id))}
                   onCheckedChange={onSelectAll}
                 />
               </th>
@@ -749,11 +776,12 @@ function LeadsTable({ leads, selectedLeads, favorites, onToggleSelect, onToggleF
               >
                 <td className="p-3">
                   <div onClick={(e) => onToggleSelect(lead.id, e)}>
-                    <Checkbox checked={selectedLeads.has(lead.id)} />
+                    <Checkbox checked={selectedLeads.has(lead.id)} aria-label={`Sélectionner ${lead.title}`} />
                   </div>
                 </td>
                 <td className="p-3">
-                  <button onClick={(e) => onToggleFavorite(lead.id, e)}>
+                  <button type="button" aria-label={favorites.has(lead.id) ? `Retirer ${lead.title} des favoris` : `Ajouter ${lead.title} aux favoris`}
+                    onClick={(e) => onToggleFavorite(lead.id, e)}>
                     {favorites.has(lead.id) ? (
                       <Star className="h-4 w-4 text-yellow-500 fill-yellow-500" />
                     ) : (
@@ -772,6 +800,7 @@ function LeadsTable({ leads, selectedLeads, favorites, onToggleSelect, onToggleF
                   <Link href={`/leads/${lead.id}`} className="hover:text-primary font-medium truncate block">
                     {truncate(lead.title, 40)}
                   </Link>
+                  <LeadLabels labels={lead.tags} />
                 </td>
                 <td className="p-3 text-muted-foreground">
                   {lead.organization_name || "-"}

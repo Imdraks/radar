@@ -281,7 +281,7 @@ def export_opportunities(
     Retourne le fichier encodé en base64.
     """
     # Construire la requête
-    query = db.query(Opportunity)
+    query = db.query(Opportunity).filter(Opportunity.workspace_id == db.info["workspace_id"])
     
     if request.opportunity_ids:
         query = query.filter(Opportunity.id.in_(request.opportunity_ids))
@@ -340,7 +340,7 @@ def download_opportunities(
     """
     Télécharge directement les opportunités (réponse binaire).
     """
-    query = db.query(Opportunity)
+    query = db.query(Opportunity).filter(Opportunity.workspace_id == db.info["workspace_id"])
     
     if status:
         try:
