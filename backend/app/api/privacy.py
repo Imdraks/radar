@@ -1,11 +1,13 @@
 """Rights remain available independently of the workspace subscription."""
 
 from datetime import datetime
+import logging
 from typing import Literal, Optional
 from dateutil.relativedelta import relativedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from app.api.deps import (
     get_db,
@@ -17,6 +19,7 @@ from app.api.subscription import is_workspace_admin
 from app.db.models.privacy import PrivacyRequest
 from app.db.models.workspace import Workspace
 
+logger = logging.getLogger(__name__)
 
 class PrivateJSONResponse(JSONResponse):
     def __init__(
@@ -46,18 +49,12 @@ router = APIRouter(
 )
 
 
+PersonalRight = Literal["access", "rectification", "erasure", "portability", "objection", "restriction"]
+
+
 class RightsInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    kind: Literal[
-        "access",
-        "rectification",
-        "erasure",
-        "portability",
-        "objection",
-        "restriction",
-        "cancellation",
-        "switching",
-    ]
+    kind: PersonalRight | Literal["cancellation", "switching"]
     scope: Literal["personal", "workspace"] = "personal"
     details: str = Field(default="", max_length=3000)
 
@@ -67,6 +64,14 @@ class ResponseInput(BaseModel):
     status: Literal["in_progress", "answered", "refused"]
     response: str = Field(min_length=10, max_length=5000)
     reference: str = Field(min_length=3, max_length=150)
+
+
+class PublicRightsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    email: EmailStr = Field(max_length=254)
+    kind: PersonalRight
+    details: str = Field(default="", max_length=3000)
+    privacy_notice_version: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
 
 
 def serialize(row):
@@ -93,6 +98,46 @@ def request_page(query, response: Response, offset: int, limit: int):
     return rows[:limit]
 
 
+def new_request(*, kind, scope, details, user_id=None, workspace_id=None, requester_email=None, notice_version=None):
+    now = datetime.utcnow()
+    received = {"event": "received", "at": now.isoformat(), "by": user_id}
+    if notice_version is not None:
+        received["privacy_notice_version"] = notice_version
+    return PrivacyRequest(
+        user_id=user_id,
+        workspace_id=workspace_id,
+        requester_email=requester_email,
+        kind=kind,
+        scope=scope,
+        details=details,
+        response_due_at=now + relativedelta(months=1),
+        created_at=now,
+        updated_at=now,
+        audit_log=[received],
+    )
+
+
+@router.post("/public-requests", status_code=201)
+def submit_public_request(data: PublicRightsInput, db: Session = Depends(get_db)):
+    row = new_request(
+        kind=data.kind,
+        scope="personal",
+        details=data.details,
+        requester_email=data.email,
+        notice_version=data.privacy_notice_version,
+    )
+    try:
+        db.add(row)
+        db.flush()
+        case_number = row.id
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.warning("Public privacy request could not be stored")
+        raise HTTPException(503, "Le service de demandes de droits est temporairement indisponible.") from None
+    return {"id": case_number}
+
+
 @router.post("/requests", status_code=201)
 def submit_request(
     data: RightsInput,
@@ -110,19 +155,14 @@ def submit_request(
                 403,
                 "L’administrateur de cet espace doit demander sa résiliation ou sa réversibilité",
             )
-    now = datetime.utcnow()
     # A calendar month, not an invented fixed 30-day GDPR deadline. Commercial
     # switching deadlines are determined separately by the applicable contract/law.
-    row = PrivacyRequest(
+    row = new_request(
         user_id=user.id,
         workspace_id=workspace.id if workspace else None,
         kind=data.kind,
         scope=data.scope,
         details=data.details,
-        response_due_at=now + relativedelta(months=1),
-        created_at=now,
-        updated_at=now,
-        audit_log=[{"event": "received", "at": now.isoformat(), "by": user.id}],
     )
     db.add(row)
     db.commit()
@@ -181,19 +221,25 @@ def account_export(db: Session = Depends(get_db), user=Depends(get_current_user)
 def admin_requests(
     response: Response,
     status: Optional[Literal["received", "in_progress", "answered", "refused"]] = None,
+    case_number: Optional[int] = Query(None, ge=1, le=2_147_483_647),
     offset: int = Query(0, ge=0, le=2_147_483_647),
     limit: int = Query(200, ge=1, le=200),
     db: Session = Depends(get_db),
     admin=Depends(get_current_platform_admin),
 ):
     query = db.query(PrivacyRequest)
+    if case_number is not None:
+        query = query.filter_by(id=case_number)
     if status:
         query = query.filter_by(status=status)
-    else:
+    elif case_number is None:
         query = query.filter(PrivacyRequest.status.in_(["received", "in_progress"]))
     query = query.order_by(PrivacyRequest.response_due_at, PrivacyRequest.id)
     return [
-        {**serialize(row), "user_id": row.user_id, "audit_log": row.audit_log}
+        {
+            **serialize(row), "user_id": row.user_id,
+            "requester_email": row.requester_email, "audit_log": row.audit_log,
+        }
         for row in request_page(query, response, offset, limit)
     ]
 

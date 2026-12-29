@@ -142,6 +142,29 @@ def test_privacy_migration_preserves_dossiers_and_allows_empty_rollback(engine):
         connection.execute(text(f'DROP SCHEMA {schema} CASCADE'))
 
 
+def test_public_privacy_migration_keeps_visitor_reply_addresses(engine):
+    with engine.connect() as connection, connection.begin():
+        schema = 'migration_' + uuid4().hex
+        connection.execute(text(f'CREATE SCHEMA {schema}'))
+        connection.execute(text(f'SET LOCAL search_path TO {schema}'))
+        connection.execute(text('CREATE TABLE privacy_requests (id integer primary key)'))
+        connection.execute(text('INSERT INTO privacy_requests VALUES (1)'))
+        migration = load_migration('068_public_privacy_requests.py')
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            assert connection.execute(text('SELECT requester_email FROM privacy_requests')).scalar() is None
+            migration.downgrade()
+            assert connection.execute(text('SELECT id FROM privacy_requests')).scalar() == 1
+            migration.upgrade()
+            connection.execute(text("INSERT INTO privacy_requests VALUES (2,'visitor@example.com')"))
+            with pytest.raises(RuntimeError, match='sans compte'):
+                migration.downgrade()
+            assert connection.execute(
+                text('SELECT requester_email FROM privacy_requests WHERE id=2')
+            ).scalar_one() == 'visitor@example.com'
+        connection.execute(text(f'DROP SCHEMA {schema} CASCADE'))
+
+
 def test_invoice_legal_migration_preserves_existing_invoices_and_refuses_evidence_loss(engine):
     with engine.connect() as connection, connection.begin():
         schema = 'migration_' + uuid4().hex

@@ -106,6 +106,9 @@ export function installDeviceFetch() {
   guard.__radarDeviceFetch = true;
   const original = window.fetch.bind(window);
   window.fetch = async (input, init) => {
+    const credentials = init?.credentials ?? (input instanceof Request ? input.credentials : undefined);
+    if (credentials === "omit") return original(input, init);
+
     const url = new URL(
       input instanceof Request ? input.url : String(input),
       location.origin,

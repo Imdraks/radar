@@ -15,7 +15,8 @@ Version du 13 novembre 2026. Responsable à désigner par l’éditeur ; aucune 
 
 ## Demandes de droits et fin de service
 
-- Désigner un opérateur et un suppléant ; surveiller quotidiennement `/admin/privacy-requests` et la boîte de contact publiée. Une personne extérieure/non connectée doit pouvoir utiliser ce contact ; ne pas exiger la création d’un compte pour exercer un droit.
+- Désigner un opérateur et un suppléant. Surveiller quotidiennement `/admin/privacy-requests` et la boîte de contact publiée. Les personnes sans compte peuvent déposer une demande dans `/privacy#demande-sans-compte` et reçoivent un numéro à l’écran.
+- Pour un dépôt sans compte, retrouver le dossier par son numéro. L’adresse indiquée est déclarative. En cas de doute raisonnable, vérifier l’identité de façon proportionnée avant de transmettre des données. Répondre par un canal adapté, puis consigner la suite donnée et sa référence dans le dossier. Radar n’envoie pas la réponse automatiquement et ne publie pas de suivi accessible par le numéro seul.
 - La vue « À traiter » classe les dossiers ouverts par échéance de suivi et signale les échéances dépassées. Parcourir les pages suivantes si la file se prolonge. Les filtres « Réponses disponibles » et « Refus motivés » donnent accès aux dossiers clos.
 - Les demandes `received` / `in_progress` sont prioritaires. Vérifier l’identité de façon proportionnée si nécessaire, distinguer demande personnelle et mandat d’un client responsable de traitement, et préserver les données d’autres personnes.
 - L’échéance du portail est un repère d’un mois calendaire ; informer la personne des suites et, lorsque légalement justifiée, d’une extension dans les délais. Résiliation et changement de prestataire ont des règles et engagements distincts.

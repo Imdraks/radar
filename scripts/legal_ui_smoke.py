@@ -19,6 +19,61 @@ def rights_row(identifier, status, due="2000-02-01T10:00:00", response=None):
     }
 
 
+async def check_public_rights(browser, width, height):
+    context = await browser.new_context(viewport={"width": width, "height": height}, locale="fr-FR")
+    await context.add_cookies([{
+        "name": "radar_access", "value": "synthetic-browser-session",
+        "url": BASE, "httpOnly": True,
+    }])
+    await context.add_init_script(
+        "localStorage.setItem('cookie-consent',JSON.stringify({version:'2026-11-13',"
+        "chosenAt:new Date().toISOString(),analytics:'denied'}))"
+    )
+    expected = {
+        "email": "visitor@example.test", "kind": "objection", "details": "Demande fictive",
+        "privacy_notice_version": "2026-11-13",
+    }
+    submitted = []
+
+    async def intake(route):
+        assert route.request.method == "POST"
+        headers = await route.request.all_headers()
+        assert "cookie" not in headers and "authorization" not in headers
+        assert "x-radar-proof" not in headers
+        submitted.append(route.request.post_data_json)
+        if len(submitted) == 1:
+            await route.fulfill(status=503, json={"detail": "Temporary fixture failure"})
+        else:
+            await route.fulfill(status=201, json={"id": 38})
+
+    await context.route("**/api/v1/privacy/public-requests", intake)
+    page = await context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        await page.goto(BASE + "/privacy")
+        await page.get_by_role("link", name="formulaire sans compte").click()
+        form = page.get_by_role("form", name="Exercer vos droits sans compte")
+        assert await form.get_by_role("textbox").count() == 2
+        await form.get_by_label("Adresse e-mail de réponse").fill(expected["email"])
+        await form.get_by_label("Droit à exercer").select_option(expected["kind"])
+        await form.get_by_label("Précisions facultatives").fill(expected["details"])
+        await form.get_by_role("button", name="Envoyer la demande").click()
+        await expect(form.get_by_role("alert")).to_contain_text("n’a pas pu être confirmée")
+        await expect(form.get_by_label("Adresse e-mail de réponse")).to_have_value(expected["email"])
+        await expect(form.get_by_label("Précisions facultatives")).to_have_value(expected["details"])
+        await form.get_by_role("button", name="Envoyer la demande").click()
+        receipt = page.get_by_role("status").filter(has_text="Référence n°38")
+        await expect(receipt).to_be_focused()
+        assert submitted == [expected, expected], submitted
+        assert "#demande-sans-compte" in page.url and expected["email"] not in page.url
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not errors, errors
+        print(f"PASS public rights submission {width}px: no browser credentials, retained draft, confirmed receipt")
+    finally:
+        await context.close()
+
+
 async def check_personal_rights(browser, method, viewport):
     context = await browser.new_context(viewport=viewport, locale="fr-FR")
     await context.add_init_script(
@@ -150,6 +205,7 @@ async def check_operator_history(browser, width, height):
     )
     pending = [rights_row(1, "received"), rights_row(21, "in_progress", due="2099-01-01T12:00:00")]
     closed = [rights_row(9, "refused", response="Refus fictif motivé")]
+    guest = {**rights_row(38, "received"), "user_id": None, "requester_email": "visitor@example.test"}
 
     async def api(route):
         url = urlparse(route.request.url)
@@ -163,7 +219,10 @@ async def check_operator_history(browser, width, height):
             status = query.get("status", ["pending"])[0]
             offset = int(query["offset"][0])
             assert offset in {0, 20}
-            if status == "pending":
+            if query.get("case_number") == ["38"]:
+                assert status == "pending" and offset == 0
+                data = [guest]
+            elif status == "pending":
                 position = offset // 20
                 data = pending[position:position + 1]
                 response_headers["X-Radar-Has-More"] = "true" if position + 1 < len(pending) else "false"
@@ -174,6 +233,11 @@ async def check_operator_history(browser, width, height):
             assert body == {"status": "answered", "response": "Réponse fictive validée", "reference": "TEST-21"}
             data = {**pending.pop(), **body}
             closed.append(data)
+        elif path == "/privacy/admin/requests/38/respond":
+            body = route.request.post_data_json
+            assert body == {"status": "answered", "response": "Suite fictive tracée", "reference": "TEST-38"}
+            guest.update(body)
+            data = guest
         else:
             data = {}
         await route.fulfill(status=200, json=data, headers=response_headers)
@@ -206,6 +270,18 @@ async def check_operator_history(browser, width, height):
         await expect(page.get_by_text("Refus fictif motivé", exact=True)).to_be_visible()
         await status_filter.select_option("pending")
         await expect(page.get_by_text("Échéance de suivi dépassée", exact=True)).to_be_visible()
+        await page.get_by_label("Numéro de dossier").fill("38")
+        await page.get_by_role("button", name="Rechercher", exact=True).click()
+        await expect(page.get_by_text("Adresse déclarée · visitor@example.test", exact=True)).to_be_visible()
+        await expect(page.get_by_text("Réponse et trace opérateur enregistrées.")).to_have_count(0)
+        await page.get_by_label("Statut", exact=True).select_option("answered")
+        await page.get_by_label("Note interne de traitement").fill("Suite fictive tracée")
+        await page.get_by_label("Référence interne de traitement").fill("TEST-38")
+        await page.get_by_role("button", name="Enregistrer la trace de traitement").click()
+        await expect(page.get_by_text("Suite fictive tracée", exact=True)).to_be_visible()
+        await expect(page.get_by_role("button", name="Enregistrer la trace de traitement")).to_have_count(0)
+        await page.get_by_role("button", name="Retour à la file").click()
+        await expect(page.get_by_text("Échéance de suivi dépassée", exact=True)).to_be_visible()
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not errors, errors
         print(f"PASS operator rights queue {width}px: deadlines, next page, response, terminal filters")
@@ -227,6 +303,7 @@ async def main():
         ]:
             await check_personal_rights(browser, method, {"width": width, "height": height})
         for width, height in [(1440, 1000), (390, 844)]:
+            await check_public_rights(browser, width, height)
             await check_operator_history(browser, width, height)
             context = await browser.new_context(
                 viewport={"width": width, "height": height}, locale="fr-FR"

@@ -1,4 +1,6 @@
 from datetime import datetime
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 from app.db.models.privacy import PrivacyRequest
 
 
@@ -96,6 +98,63 @@ def test_operator_queue_paginates_and_keeps_terminal_records_searchable(
     assert [item["id"] for item in archive.json()] == [closed.id]
     assert archive.headers["X-Radar-Has-More"] == "false"
     assert client.get(path, params={"offset": 200}, headers=headers()).status_code == 403
+
+
+def test_visitor_rights_request_joins_operator_queue_without_account(client, headers, db_session):
+    address = "visitor@example.com"
+    payload = {
+        "email": address, "kind": "objection", "details": "Demande fictive",
+        "privacy_notice_version": "2026-12-29",
+    }
+    intake_path = "/api/v1/privacy/public-requests"
+    operator_path = "/api/v1/privacy/admin/requests"
+    assert client.post(intake_path, json={**payload, "user_id": 1}).status_code == 422
+    assert client.post(intake_path, json={**payload, "kind": "cancellation"}).status_code == 422
+    assert client.post(intake_path, json={**payload, "email": "invalid"}).status_code == 422
+
+    receipt = client.post(intake_path, json=payload)
+    assert receipt.status_code == 201
+    assert receipt.headers["Cache-Control"] == "no-store"
+    assert set(receipt.json()) == {"id"}
+    case_number = receipt.json()["id"]
+    row = db_session.get(PrivacyRequest, case_number)
+    assert row.user_id is None and row.workspace_id is None and row.scope == "personal"
+    assert row.requester_email == address
+    assert row.audit_log[0]["privacy_notice_version"] == payload["privacy_notice_version"]
+    assert row.response is None and row.status == "received"
+
+    assert client.get(intake_path).status_code == 405
+    assert client.get("/api/v1/privacy/requests", headers=headers()).json() == []
+    assert address not in client.get("/api/v1/privacy/account-export", headers=headers()).text
+    assert client.get(operator_path, params={"case_number": case_number}, headers=headers()).status_code == 403
+    pending = client.get(operator_path, headers=headers(2)).json()
+    assert [(item["id"], item["requester_email"]) for item in pending] == [(case_number, address)]
+
+    closed = client.post(
+        f"{operator_path}/{case_number}/respond",
+        json={"status": "answered", "response": "Réponse fictive tracée", "reference": "TEST-EXT"},
+        headers=headers(2),
+    )
+    assert closed.status_code == 200 and address not in closed.text
+    assert client.get(operator_path, headers=headers(2)).json() == []
+    archive = client.get(operator_path, params={"case_number": case_number}, headers=headers(2))
+    assert archive.json()[0]["id"] == case_number and archive.json()[0]["status"] == "answered"
+
+
+def test_visitor_receipt_requires_a_committed_request(client, db_session, monkeypatch):
+    def failed_commit(_session):
+        raise SQLAlchemyError("Synthetic persistence failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Session, "commit", failed_commit)
+        response = client.post(
+            "/api/v1/privacy/public-requests",
+            json={"email": "visitor@example.com", "kind": "access"},
+        )
+    assert response.status_code == 503
+    assert "visitor@example.com" not in response.text
+    assert set(response.json()) == {"detail"}
+    assert db_session.query(PrivacyRequest).count() == 0
 
 
 def test_workspace_rights_require_membership_and_administration(

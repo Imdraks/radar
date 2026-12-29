@@ -11,6 +11,7 @@ class PrivacyRequest(Base):
     user_id = Column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    requester_email = Column(String(254), nullable=True)
     workspace_id = Column(
         Integer,
         ForeignKey("workspaces.id", ondelete="SET NULL"),
