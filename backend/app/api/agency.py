@@ -940,21 +940,26 @@ async def update_deal(
     
     old_status = deal.status
     
-    if deal_in.client_id is not None:
+    if deal_in.client_id is not None and deal_in.client_id != deal.client_id:
+        client = db.query(Client.id).filter_by(
+            id=deal_in.client_id, workspace_id=ws_id
+        ).first()
+        if not client:
+            raise HTTPException(status_code=404, detail="Client not found")
         deal.client_id = deal_in.client_id
     if deal_in.title is not None:
         deal.title = deal_in.title
     if deal_in.status is not None:
         deal.status = deal_in.status.value
-    if deal_in.value is not None:
+    if "value" in deal_in.model_fields_set:
         deal.value = deal_in.value
     if deal_in.next_action_date is not None:
         deal.next_action_date = deal_in.next_action_date
-    if deal_in.source is not None:
+    if "source" in deal_in.model_fields_set:
         deal.source = deal_in.source
     if deal_in.tags is not None:
         deal.tags = deal_in.tags
-    if deal_in.notes is not None:
+    if "notes" in deal_in.model_fields_set:
         deal.notes = deal_in.notes
     
     # Track contact

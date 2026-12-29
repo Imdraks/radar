@@ -5,12 +5,8 @@ import { useState, useEffect } from 'react';
 import {
   DollarSign,
   Plus,
-  ChevronDown,
-  Calendar,
   User,
-  Tag,
   MoreHorizontal,
-  Search,
   X,
   Clock,
   Trash2,
@@ -27,6 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 
 interface Deal {
   id: number;
@@ -40,6 +37,11 @@ interface Deal {
   days_since_contact?: number;
   owner_name?: string;
   tags: string[];
+}
+
+interface DealDetail extends Deal {
+  source: string | null;
+  notes: string | null;
 }
 
 interface PipelineColumn {
@@ -85,14 +87,15 @@ function PipelineContent() {
   const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
-  const [selectedColumn, setSelectedColumn] = useState<string | null>(null);
   const [draggedDeal, setDraggedDeal] = useState<Deal | null>(null);
   
   // View/Edit/Delete states
-  const [selectedDeal, setSelectedDeal] = useState<Deal | null>(null);
+  const [selectedDeal, setSelectedDeal] = useState<DealDetail | null>(null);
   const [showViewModal, setShowViewModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
-  const [isDeleting, setIsDeleting] = useState(false);
+  const [openingDeal, setOpeningDeal] = useState(false);
+  const [savingDeal, setSavingDeal] = useState(false);
+  const [dealError, setDealError] = useState('');
 
   // Form state
   const [newDeal, setNewDeal] = useState({
@@ -109,6 +112,7 @@ function PipelineContent() {
     title: '',
     client_id: '',
     value: '',
+    status: 'new',
     source: '',
     notes: '',
   });
@@ -158,15 +162,16 @@ function PipelineContent() {
 
     try {
       const token = localStorage.getItem('access_token');
-      await workspaceFetch(`/api/v1/agency/deals/${draggedDeal.id}/status?status=${newStatus}`, {
+      setDealError('');
+      const response = await workspaceFetch(`/api/v1/agency/deals/${draggedDeal.id}/status?status=${newStatus}`, {
         method: 'PUT',
         headers: { 'Authorization': `Bearer ${token}` },
       });
       
-      // Refresh pipeline
+      if (!response.ok) throw new Error('Impossible de changer l’étape du deal.');
       await fetchPipeline();
-    } catch (err) {
-      console.error('Failed to update deal status:', err);
+    } catch {
+      setDealError('Impossible de changer l’étape du deal.');
     } finally {
       setDraggedDeal(null);
     }
@@ -174,6 +179,9 @@ function PipelineContent() {
 
   const handleCreateDeal = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingDeal) return;
+    setSavingDeal(true);
+    setDealError('');
     
     try {
       const token = localStorage.getItem('access_token');
@@ -190,39 +198,55 @@ function PipelineContent() {
         }),
       });
       
-      if (response.ok) {
-        setShowAddModal(false);
-        setNewDeal({ title: '', client_id: '', value: '', status: 'new', source: '', notes: '' });
-        await fetchPipeline();
-      }
-    } catch (err) {
-      console.error('Failed to create deal:', err);
+      if (!response.ok) throw new Error('Impossible de créer le deal.');
+      setShowAddModal(false);
+      setNewDeal({ title: '', client_id: '', value: '', status: 'new', source: '', notes: '' });
+      await fetchPipeline();
+    } catch {
+      setDealError('Impossible de créer le deal.');
+    } finally {
+      setSavingDeal(false);
     }
   };
 
-  // View deal details
-  const handleViewDeal = (deal: Deal) => {
-    setSelectedDeal(deal);
-    setShowViewModal(true);
-  };
-
-  // Open edit modal
-  const handleEditDeal = (deal: Deal) => {
-    setSelectedDeal(deal);
+  const handleEditDeal = (deal: DealDetail) => {
+    setShowViewModal(false);
     setEditDeal({
       title: deal.title,
       client_id: deal.client_id.toString(),
-      value: deal.value?.toString() || '',
-      source: '',
-      notes: '',
+      value: deal.value?.toString() ?? '',
+      status: deal.status,
+      source: deal.source ?? '',
+      notes: deal.notes ?? '',
     });
     setShowEditModal(true);
+  };
+
+  const openDeal = async (id: number, mode: 'view' | 'edit') => {
+    setOpeningDeal(true);
+    setDealError('');
+    try {
+      const response = await workspaceFetch(`/api/v1/agency/deals/${id}`, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('access_token')}` },
+      });
+      if (!response.ok) throw new Error('Impossible de charger le deal.');
+      const detail: DealDetail = await response.json();
+      setSelectedDeal(detail);
+      if (mode === 'edit') handleEditDeal(detail);
+      else setShowViewModal(true);
+    } catch {
+      setDealError('Impossible de charger le deal.');
+    } finally {
+      setOpeningDeal(false);
+    }
   };
 
   // Save edited deal
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedDeal) return;
+    if (!selectedDeal || savingDeal) return;
+    setSavingDeal(true);
+    setDealError('');
 
     try {
       const token = localStorage.getItem('access_token');
@@ -236,16 +260,20 @@ function PipelineContent() {
           title: editDeal.title,
           client_id: parseInt(editDeal.client_id),
           value: editDeal.value ? parseFloat(editDeal.value) : null,
+          status: editDeal.status,
+          source: editDeal.source.trim() || null,
+          notes: editDeal.notes.trim() ? editDeal.notes : null,
         }),
       });
       
-      if (response.ok) {
-        setShowEditModal(false);
-        setSelectedDeal(null);
-        await fetchPipeline();
-      }
-    } catch (err) {
-      console.error('Failed to update deal:', err);
+      if (!response.ok) throw new Error('Impossible d’enregistrer le deal.');
+      setShowEditModal(false);
+      setSelectedDeal(null);
+      await fetchPipeline();
+    } catch {
+      setDealError('Impossible d’enregistrer le deal.');
+    } finally {
+      setSavingDeal(false);
     }
   };
 
@@ -253,7 +281,7 @@ function PipelineContent() {
   const handleDeleteDeal = async (deal: Deal) => {
     if (!confirm(`Supprimer le deal "${deal.title}" ?`)) return;
     
-    setIsDeleting(true);
+    setDealError('');
     try {
       const token = localStorage.getItem('access_token');
       const response = await workspaceFetch(`/api/v1/agency/deals/${deal.id}`, {
@@ -261,13 +289,10 @@ function PipelineContent() {
         headers: { 'Authorization': `Bearer ${token}` },
       });
       
-      if (response.ok) {
-        await fetchPipeline();
-      }
-    } catch (err) {
-      console.error('Failed to delete deal:', err);
-    } finally {
-      setIsDeleting(false);
+      if (!response.ok) throw new Error('Impossible de supprimer le deal.');
+      await fetchPipeline();
+    } catch {
+      setDealError('Impossible de supprimer le deal.');
     }
   };
 
@@ -291,7 +316,7 @@ function PipelineContent() {
     <div className="h-full flex flex-col">
       {/* Header */}
       <div className="px-6 py-4 bg-white border-b border-gray-200">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-[28px] font-semibold tracking-tight text-foreground">Pipeline Commercial</h1>
             <p className="text-gray-600">
@@ -299,7 +324,7 @@ function PipelineContent() {
             </p>
           </div>
           <button
-            onClick={() => setShowAddModal(true)}
+            onClick={() => { setDealError(''); setShowAddModal(true); }}
             className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
           >
             <Plus className="h-4 w-4" />
@@ -307,6 +332,8 @@ function PipelineContent() {
           </button>
         </div>
       </div>
+
+      {dealError && !showAddModal && !showEditModal && <p role="alert" className="px-6 pt-3 text-sm text-red-700">{dealError}</p>}
 
       {/* Kanban Board */}
       <div className="flex-1 overflow-x-auto p-6">
@@ -349,16 +376,16 @@ function PipelineContent() {
                       <h4 className="font-medium text-gray-900 line-clamp-2">{deal.title}</h4>
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <button className="p-1 hover:bg-gray-100 rounded">
+                          <button aria-label={`Actions pour ${deal.title}`} className="p-1 hover:bg-gray-100 rounded">
                             <MoreHorizontal className="h-4 w-4 text-gray-400" />
                           </button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
-                          <DropdownMenuItem onClick={() => handleViewDeal(deal)}>
+                          <DropdownMenuItem disabled={openingDeal} onSelect={() => void openDeal(deal.id, 'view')}>
                             <Eye className="h-4 w-4 mr-2" />
                             Voir détails
                           </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => handleEditDeal(deal)}>
+                          <DropdownMenuItem disabled={openingDeal} onSelect={() => void openDeal(deal.id, 'edit')}>
                             <Edit className="h-4 w-4 mr-2" />
                             Modifier
                           </DropdownMenuItem>
@@ -379,7 +406,7 @@ function PipelineContent() {
                     )}
                     
                     <div className="flex items-center justify-between mt-3 pt-3 border-t border-gray-100">
-                      {deal.value ? (
+                      {deal.value != null ? (
                         <span className="text-sm font-semibold text-green-600 flex items-center gap-1">
                           <DollarSign className="h-3 w-3" />
                           {formatCurrency(deal.value)}
@@ -429,11 +456,14 @@ function PipelineContent() {
       {/* Add Deal Modal */}
       {showAddModal && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="create-deal-title"
+            className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4 max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between p-4 border-b border-gray-200">
-              <h2 className="text-lg font-semibold">Nouveau deal</h2>
+              <h2 id="create-deal-title" className="text-lg font-semibold">Nouveau deal</h2>
               <button
                 onClick={() => setShowAddModal(false)}
+                aria-label="Fermer"
+                disabled={savingDeal}
                 className="p-1 hover:bg-gray-100 rounded"
               >
                 <X className="h-5 w-5" />
@@ -442,10 +472,11 @@ function PipelineContent() {
             
             <form onSubmit={handleCreateDeal} className="p-4 space-y-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
+                <label htmlFor="create-deal-name" className="block text-sm font-medium text-gray-700 mb-1">
                   Titre *
                 </label>
                 <input
+                  id="create-deal-name"
                   type="text"
                   required
                   value={newDeal.title}
@@ -456,10 +487,11 @@ function PipelineContent() {
               </div>
               
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
+                <label htmlFor="create-deal-client" className="block text-sm font-medium text-gray-700 mb-1">
                   Client *
                 </label>
                 <select
+                  id="create-deal-client"
                   required
                   value={newDeal.client_id}
                   onChange={(e) => setNewDeal({ ...newDeal, client_id: e.target.value })}
@@ -476,11 +508,13 @@ function PipelineContent() {
               
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label htmlFor="create-deal-value" className="block text-sm font-medium text-gray-700 mb-1">
                     Valeur (€)
                   </label>
                   <input
+                    id="create-deal-value"
                     type="number"
+                    step="0.01"
                     value={newDeal.value}
                     onChange={(e) => setNewDeal({ ...newDeal, value: e.target.value })}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
@@ -489,10 +523,11 @@ function PipelineContent() {
                 </div>
                 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label htmlFor="create-deal-source" className="block text-sm font-medium text-gray-700 mb-1">
                     Source
                   </label>
                   <input
+                    id="create-deal-source"
                     type="text"
                     value={newDeal.source}
                     onChange={(e) => setNewDeal({ ...newDeal, source: e.target.value })}
@@ -503,10 +538,11 @@ function PipelineContent() {
               </div>
               
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
+                <label htmlFor="create-deal-notes" className="block text-sm font-medium text-gray-700 mb-1">
                   Notes
                 </label>
                 <textarea
+                  id="create-deal-notes"
                   value={newDeal.notes}
                   onChange={(e) => setNewDeal({ ...newDeal, notes: e.target.value })}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
@@ -515,9 +551,11 @@ function PipelineContent() {
                 />
               </div>
               
+              {dealError && <p role="alert" className="text-sm text-red-700">{dealError}</p>}
               <div className="flex justify-end gap-3 pt-4 border-t border-gray-200">
                 <button
                   type="button"
+                  disabled={savingDeal}
                   onClick={() => setShowAddModal(false)}
                   className="px-4 py-2 text-gray-700 hover:bg-gray-100 rounded-lg"
                 >
@@ -525,6 +563,7 @@ function PipelineContent() {
                 </button>
                 <button
                   type="submit"
+                  disabled={savingDeal}
                   className="px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
                 >
                   Créer le deal
@@ -537,17 +576,11 @@ function PipelineContent() {
 
       {/* View Deal Modal */}
       {showViewModal && selectedDeal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4">
-            <div className="flex items-center justify-between p-4 border-b border-gray-200">
-              <h2 className="text-lg font-semibold">Détails du deal</h2>
-              <button
-                onClick={() => { setShowViewModal(false); setSelectedDeal(null); }}
-                className="p-1 hover:bg-gray-100 rounded"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+        <Dialog open={showViewModal} onOpenChange={(open) => {
+          if (!open) { setShowViewModal(false); setSelectedDeal(null); }
+        }}>
+          <DialogContent closeLabel="Fermer les détails" className="w-[calc(100%-2rem)] max-h-[90dvh] overflow-y-auto rounded-xl">
+            <DialogTitle>Détails du deal</DialogTitle>
             
             <div className="p-4 space-y-4">
               <div>
@@ -563,7 +596,7 @@ function PipelineContent() {
                 <div>
                   <label className="block text-sm font-medium text-gray-500 mb-1">Valeur</label>
                   <p className="text-gray-900 font-semibold text-green-600">
-                    {selectedDeal.value ? formatCurrency(selectedDeal.value) : '—'}
+                    {selectedDeal.value != null ? formatCurrency(selectedDeal.value) : '—'}
                   </p>
                 </div>
               </div>
@@ -572,17 +605,26 @@ function PipelineContent() {
                 <div>
                   <label className="block text-sm font-medium text-gray-500 mb-1">Statut</label>
                   <span className={`inline-block px-2 py-1 rounded text-xs font-medium text-white ${STATUS_COLORS[selectedDeal.status]}`}>
-                    {selectedDeal.status}
+                    {data?.columns.find(column => column.status === selectedDeal.status)?.label ?? selectedDeal.status}
                   </span>
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-500 mb-1">Dernier contact</label>
                   <p className="text-gray-900">
-                    {selectedDeal.days_since_contact !== undefined ? `Il y a ${selectedDeal.days_since_contact}j` : '—'}
+                    {selectedDeal.days_since_contact != null ? `Il y a ${selectedDeal.days_since_contact}j` : '—'}
                   </p>
                 </div>
               </div>
               
+              {selectedDeal.source && <div>
+                <p className="mb-1 text-sm font-medium text-gray-500">Source</p>
+                <p className="break-words text-sm">{selectedDeal.source}</p>
+              </div>}
+              {selectedDeal.notes && <div>
+                <p className="mb-1 text-sm font-medium text-gray-500">Notes</p>
+                <p className="whitespace-pre-wrap break-words text-sm">{selectedDeal.notes}</p>
+              </div>}
+
               {selectedDeal.tags && selectedDeal.tags.length > 0 && (
                 <div>
                   <label className="block text-sm font-medium text-gray-500 mb-1">Tags</label>
@@ -605,34 +647,29 @@ function PipelineContent() {
                 Fermer
               </button>
               <button
-                onClick={() => { setShowViewModal(false); handleEditDeal(selectedDeal); }}
+                onClick={() => handleEditDeal(selectedDeal)}
                 className="px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
               >
                 Modifier
               </button>
             </div>
-          </div>
-        </div>
+          </DialogContent>
+        </Dialog>
       )}
 
       {/* Edit Deal Modal */}
       {showEditModal && selectedDeal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4">
-            <div className="flex items-center justify-between p-4 border-b border-gray-200">
-              <h2 className="text-lg font-semibold">Modifier le deal</h2>
-              <button
-                onClick={() => { setShowEditModal(false); setSelectedDeal(null); }}
-                className="p-1 hover:bg-gray-100 rounded"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+        <Dialog open={showEditModal} onOpenChange={(open) => {
+          if (!open && !savingDeal) { setShowEditModal(false); setSelectedDeal(null); }
+        }}>
+          <DialogContent closeLabel="Fermer la modification" className="w-[calc(100%-2rem)] max-h-[90dvh] overflow-y-auto rounded-xl">
+            <DialogTitle>Modifier le deal</DialogTitle>
             
             <form onSubmit={handleSaveEdit} className="p-4 space-y-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Titre *</label>
+                <label htmlFor="edit-deal-name" className="block text-sm font-medium text-gray-700 mb-1">Titre *</label>
                 <input
+                  id="edit-deal-name"
                   type="text"
                   required
                   value={editDeal.title}
@@ -642,8 +679,9 @@ function PipelineContent() {
               </div>
               
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Client *</label>
+                <label htmlFor="edit-deal-client" className="block text-sm font-medium text-gray-700 mb-1">Client *</label>
                 <select
+                  id="edit-deal-client"
                   required
                   value={editDeal.client_id}
                   onChange={(e) => setEditDeal({ ...editDeal, client_id: e.target.value })}
@@ -656,20 +694,55 @@ function PipelineContent() {
                 </select>
               </div>
               
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="edit-deal-value" className="block text-sm font-medium text-gray-700 mb-1">Valeur (€)</label>
+                  <input
+                    id="edit-deal-value"
+                    type="number"
+                    step="0.01"
+                    value={editDeal.value}
+                    onChange={(e) => setEditDeal({ ...editDeal, value: e.target.value })}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-deal-status" className="block text-sm font-medium text-gray-700 mb-1">Étape</label>
+                  <select
+                    id="edit-deal-status"
+                    value={editDeal.status}
+                    onChange={(e) => setEditDeal({ ...editDeal, status: e.target.value })}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
+                  >
+                    {data?.columns.map(column => <option key={column.status} value={column.status}>{column.label}</option>)}
+                  </select>
+                </div>
+              </div>
+
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Valeur (€)</label>
+                <label htmlFor="edit-deal-source" className="block text-sm font-medium text-gray-700 mb-1">Source</label>
                 <input
-                  type="number"
-                  value={editDeal.value}
-                  onChange={(e) => setEditDeal({ ...editDeal, value: e.target.value })}
+                  id="edit-deal-source"
+                  value={editDeal.source}
+                  onChange={(e) => setEditDeal({ ...editDeal, source: e.target.value })}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
-                  placeholder="5000"
                 />
               </div>
-              
+              <div>
+                <label htmlFor="edit-deal-notes" className="block text-sm font-medium text-gray-700 mb-1">Notes</label>
+                <textarea
+                  id="edit-deal-notes"
+                  rows={3}
+                  value={editDeal.notes}
+                  onChange={(e) => setEditDeal({ ...editDeal, notes: e.target.value })}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
+                />
+              </div>
+              {dealError && <p role="alert" className="text-sm text-red-700">{dealError}</p>}
               <div className="flex justify-end gap-3 pt-4 border-t border-gray-200">
                 <button
                   type="button"
+                  disabled={savingDeal}
                   onClick={() => { setShowEditModal(false); setSelectedDeal(null); }}
                   className="px-4 py-2 text-gray-700 hover:bg-gray-100 rounded-lg"
                 >
@@ -677,14 +750,15 @@ function PipelineContent() {
                 </button>
                 <button
                   type="submit"
+                  disabled={savingDeal}
                   className="px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
                 >
                   Sauvegarder
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </DialogContent>
+        </Dialog>
       )}
     </div>
   );
