@@ -2,13 +2,14 @@
 
 import asyncio, json, os
 from pathlib import Path
+from tempfile import gettempdir
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright, expect
 
 BASE = os.environ.get("RADAR_UI_BASE_URL", "http://127.0.0.1:3000")
 if urlparse(BASE).hostname not in {"localhost", "127.0.0.1"}:
     raise RuntimeError("User admin fixtures must be local")
-OUT = Path("/tmp/radar-admin-users-ui")
+OUT = Path(gettempdir()) / "radar-admin-users-ui"
 OUT.mkdir(exist_ok=True)
 ADMIN = dict(
     id=99,
@@ -77,6 +78,16 @@ async def main():
                     data = users[0]
                 elif path.endswith("/auth/password-policy"):
                     data = POLICY
+                elif path == "/api/v1/workspaces":
+                    data = {"items": [{"id": 1, "name": "TEST Agence", "members_count": 1}]}
+                elif path == "/api/v1/workspaces/1":
+                    data = {"members": [{"id": 1, "user_id": 1, "role": "viewer",
+                                         "user_name": "TEST Client", "user_email": TARGET["email"]}]}
+                elif path == "/api/v1/workspaces/1/invites":
+                    data = {"items": [{"id": 1, "workspace_id": 1, "role": "viewer", "claimed": False,
+                                       "email": "pending@example.com", "created_at": "2026-11-19T00:00:00"}]}
+                elif path == "/api/v1/users/admin/settings":
+                    data = {"send_invitation_emails": True, "email_configured": True}
                 elif path.endswith("/users/1") and method == "PATCH":
                     assert (
                         "password" not in body
@@ -217,11 +228,20 @@ async def main():
                 await page.get_by_role("dialog").screenshot(
                     path=str(OUT / "edit-user-dark.png")
                 )
+            await page.goto(BASE + "/admin/members", wait_until="networkidle")
+            await expect(page.get_by_role("heading", name="Gestion des membres", exact=True)).to_be_visible()
+            await expect(page.get_by_role("combobox", name="Espace à administrer")).to_contain_text("TEST Agence")
+            await expect(page.get_by_role("switch", name="Activer les e-mails d’invitation")).to_be_enabled()
+            await expect(page.get_by_role("combobox", name="Rôle de TEST Client")).to_have_text("Lecture seule")
+            await page.get_by_role("tab", name="Invitations (1 en attente)", exact=True).click()
+            await expect(page.get_by_role("button", name="Annuler l’invitation de pending@example.com")).to_be_visible()
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            assert all("/api/v1/api/v1/" not in path for _, path, _ in calls)
             assert not errors, errors
             assert all(method != "DELETE" for method, _, _ in calls)
             await context.close()
             print(
-                f"PASS users {width}px: filters, explicit collaborator save, error/retry, preserved password, deactivate/reactivate, self protection, create and no overflow"
+                f"PASS users {width}px: account management, workspace members, pending invitations and no overflow"
             )
         await browser.close()
 

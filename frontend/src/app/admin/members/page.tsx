@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { 
   Users, UserPlus, Mail, Trash2, CheckCircle, Clock, 
   Building2, Shield, Eye, Search, RefreshCw,
@@ -46,6 +47,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
 import api from "@/lib/api";
+import { clientError } from "@/lib/platform-clients";
 
 interface Workspace {
   id: number;
@@ -98,11 +100,8 @@ export default function AdminMembersPage() {
 function AdminMembersContent() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [selectedWorkspace, setSelectedWorkspace] = useState<number | null>(null);
-  const [members, setMembers] = useState<WorkspaceMember[]>([]);
-  const [invites, setInvites] = useState<WorkspaceInvite[]>([]);
   const [allUsers, setAllUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadingMembers, setLoadingMembers] = useState(false);
   
   // Admin settings
   const [sendEmails, setSendEmails] = useState(true);
@@ -118,47 +117,53 @@ function AdminMembersContent() {
   // Fetch workspaces
   const fetchWorkspaces = useCallback(async () => {
     try {
-      const response = await api.get('/api/v1/workspaces');
-      setWorkspaces(response.data.items || []);
-      if (response.data.items?.length > 0 && !selectedWorkspace) {
-        setSelectedWorkspace(response.data.items[0].id);
-      }
+      const { data } = await api.get<{ items: Workspace[] }>('/workspaces');
+      setWorkspaces(data.items);
+      setSelectedWorkspace(current => current ?? data.items[0]?.id ?? null);
     } catch (error) {
       console.error('Error fetching workspaces:', error);
       toast.error('Erreur lors du chargement des workspaces');
     }
-  }, [selectedWorkspace]);
+  }, []);
 
   // Fetch all users
   const fetchAllUsers = useCallback(async () => {
     try {
-      const response = await api.get('/api/v1/users');
-      setAllUsers(response.data.items || response.data || []);
+      const { data } = await api.get<User[]>('/users');
+      setAllUsers(data);
     } catch (error) {
       console.error('Error fetching users:', error);
     }
   }, []);
 
-  // Fetch members and invites for selected workspace
-  const fetchWorkspaceData = useCallback(async () => {
-    if (!selectedWorkspace) return;
-    
-    setLoadingMembers(true);
-    try {
+  const {
+    data: workspaceData,
+    isFetching: loadingMembers,
+    isError: workspaceLoadFailed,
+    refetch: fetchWorkspaceData,
+  } = useQuery({
+    queryKey: ['platform-workspace-members', selectedWorkspace],
+    enabled: selectedWorkspace !== null,
+    queryFn: async ({ signal }) => {
       const [workspaceRes, invitesRes] = await Promise.all([
-        api.get(`/api/v1/workspaces/${selectedWorkspace}`),
-        api.get(`/api/v1/workspaces/${selectedWorkspace}/invites`),
+        api.get<{ members: WorkspaceMember[] }>(`/workspaces/${selectedWorkspace}`, { signal }),
+        api.get<{ items: WorkspaceInvite[] }>(`/workspaces/${selectedWorkspace}/invites`, { signal }),
       ]);
-      
-      setMembers(workspaceRes.data.members || []);
-      setInvites(invitesRes.data.items || []);
+      return { members: workspaceRes.data.members, invites: invitesRes.data.items };
+    },
+  });
+  const members = workspaceData?.members ?? [];
+  const invites = workspaceData?.invites ?? [];
+
+  const fetchAdminSettings = useCallback(async () => {
+    try {
+      const response = await api.get('/users/admin/settings');
+      setSendEmails(response.data.send_invitation_emails ?? true);
+      setEmailConfigured(response.data.email_configured ?? false);
     } catch (error) {
-      console.error('Error fetching workspace data:', error);
-      toast.error('Erreur lors du chargement des données');
-    } finally {
-      setLoadingMembers(false);
+      console.error('Error fetching admin settings:', error);
     }
-  }, [selectedWorkspace]);
+  }, []);
 
   // Initial load
   useEffect(() => {
@@ -168,24 +173,13 @@ function AdminMembersContent() {
       setLoading(false);
     };
     load();
-  }, [fetchWorkspaces, fetchAllUsers]);
-
-  // Fetch admin settings
-  const fetchAdminSettings = async () => {
-    try {
-      const response = await api.get('/api/v1/users/admin/settings');
-      setSendEmails(response.data.send_invitation_emails ?? true);
-      setEmailConfigured(response.data.email_configured ?? false);
-    } catch (error) {
-      console.error('Error fetching admin settings:', error);
-    }
-  };
+  }, [fetchWorkspaces, fetchAllUsers, fetchAdminSettings]);
 
   // Update email toggle
   const handleToggleEmails = async (enabled: boolean) => {
     setUpdatingSettings(true);
     try {
-      await api.put('/api/v1/users/admin/settings', {
+      await api.put('/users/admin/settings', {
         send_invitation_emails: enabled,
       });
       setSendEmails(enabled);
@@ -198,31 +192,23 @@ function AdminMembersContent() {
     }
   };
 
-  // Load workspace data when selection changes
-  useEffect(() => {
-    if (selectedWorkspace) {
-      fetchWorkspaceData();
-    }
-  }, [selectedWorkspace, fetchWorkspaceData]);
-
   // Add invite
   const handleAddInvite = async () => {
     if (!newInviteEmail.trim() || !selectedWorkspace) return;
     
     setInviting(true);
     try {
-      await api.post(`/api/v1/workspaces/${selectedWorkspace}/invites`, {
+      await api.post(`/workspaces/${selectedWorkspace}/invites`, {
         email: newInviteEmail.toLowerCase().trim(),
         role: newInviteRole,
       });
       
-      toast.success(`Invitation envoyée à ${newInviteEmail}`);
+      toast.success(`Invitation enregistrée pour ${newInviteEmail.trim()}`);
       setNewInviteEmail('');
       setInviteDialogOpen(false);
-      fetchWorkspaceData();
-    } catch (error: any) {
-      const message = error.response?.data?.detail || 'Erreur lors de l\'invitation';
-      toast.error(message);
+      void fetchWorkspaceData();
+    } catch (error) {
+      toast.error(clientError(error));
     } finally {
       setInviting(false);
     }
@@ -233,11 +219,12 @@ function AdminMembersContent() {
     if (!selectedWorkspace) return;
     
     try {
-      await api.delete(`/api/v1/workspaces/${selectedWorkspace}/invites/${inviteId}`);
-      toast.success('Invitation supprimée');
-      fetchWorkspaceData();
+      await api.delete(`/workspaces/${selectedWorkspace}/invites/${inviteId}`);
+      toast.success('Invitation annulée');
+      void fetchWorkspaceData();
     } catch (error) {
-      toast.error('Erreur lors de la suppression');
+      toast.error(clientError(error));
+      void fetchWorkspaceData();
     }
   };
 
@@ -246,7 +233,7 @@ function AdminMembersContent() {
     if (!selectedWorkspace) return;
     
     try {
-      await api.delete(`/api/v1/workspaces/${selectedWorkspace}/members/${memberId}`);
+      await api.delete(`/workspaces/${selectedWorkspace}/members/${memberId}`);
       toast.success('Membre retiré');
       fetchWorkspaceData();
     } catch (error) {
@@ -259,7 +246,7 @@ function AdminMembersContent() {
     if (!selectedWorkspace) return;
     
     try {
-      await api.patch(`/api/v1/workspaces/${selectedWorkspace}/members/${memberId}`, {
+      await api.patch(`/workspaces/${selectedWorkspace}/members/${memberId}`, {
         role: newRole,
       });
       toast.success('Rôle mis à jour');
@@ -282,7 +269,7 @@ function AdminMembersContent() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
             Gestion des membres
@@ -292,7 +279,7 @@ function AdminMembersContent() {
           </p>
         </div>
         
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-4">
           {/* Email toggle */}
           <div className="flex items-center gap-3 px-4 py-2 bg-gray-50 dark:bg-gray-800 rounded-lg">
             <Mail className={`h-4 w-4 ${emailConfigured ? 'text-green-500' : 'text-gray-400'}`} />
@@ -305,6 +292,7 @@ function AdminMembersContent() {
               )}
             </div>
             <Switch
+              aria-label="Activer les e-mails d’invitation"
               checked={sendEmails}
               onCheckedChange={handleToggleEmails}
               disabled={updatingSettings || !emailConfigured}
@@ -339,7 +327,7 @@ function AdminMembersContent() {
               <div className="space-y-2">
                 <Label htmlFor="role">Rôle</Label>
                 <Select value={newInviteRole} onValueChange={setNewInviteRole}>
-                  <SelectTrigger>
+                    <SelectTrigger id="role">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -392,7 +380,7 @@ function AdminMembersContent() {
             value={selectedWorkspace?.toString() || ''}
             onValueChange={(v) => setSelectedWorkspace(parseInt(v))}
           >
-            <SelectTrigger className="w-full md:w-80">
+            <SelectTrigger className="w-full md:w-80" aria-label="Espace à administrer">
               <SelectValue placeholder="Sélectionner un workspace" />
             </SelectTrigger>
             <SelectContent>
@@ -415,7 +403,7 @@ function AdminMembersContent() {
       {/* Members & Invites tabs */}
       {selectedWorkspace && (
         <Tabs defaultValue="members" className="space-y-4">
-          <TabsList>
+          <TabsList className="h-auto flex-wrap justify-start gap-1">
             <TabsTrigger value="members" className="gap-2">
               <Users className="h-4 w-4" />
               Membres ({members.length})
@@ -430,19 +418,26 @@ function AdminMembersContent() {
             </TabsTrigger>
           </TabsList>
 
+          {workspaceLoadFailed && (
+            <div className="flex flex-wrap items-center gap-3">
+              <p role="alert" className="text-sm text-destructive">Les membres et les invitations n’ont pas pu être chargés.</p>
+              <Button variant="outline" size="sm" onClick={() => void fetchWorkspaceData()}>Réessayer</Button>
+            </div>
+          )}
+
           {/* Members tab */}
           <TabsContent value="members">
             <Card>
               <CardHeader>
                 <div className="flex items-center justify-between">
                   <CardTitle>Membres du workspace</CardTitle>
-                  <Button variant="ghost" size="sm" onClick={fetchWorkspaceData}>
+                  <Button variant="ghost" size="sm" aria-label="Actualiser les membres" onClick={() => void fetchWorkspaceData()}>
                     <RefreshCw className={`h-4 w-4 ${loadingMembers ? 'animate-spin' : ''}`} />
                   </Button>
                 </div>
               </CardHeader>
               <CardContent>
-                {loadingMembers ? (
+                {workspaceLoadFailed ? null : loadingMembers ? (
                   <div className="flex justify-center py-8">
                     <RadarSpinner className="h-6 w-6 animate-spin" />
                   </div>
@@ -475,7 +470,7 @@ function AdminMembersContent() {
                               value={member.role}
                               onValueChange={(v) => handleUpdateRole(member.id, v)}
                             >
-                              <SelectTrigger className="w-32">
+                              <SelectTrigger className="w-32" aria-label={`Rôle de ${member.user_name || member.user_email}`}>
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
@@ -520,13 +515,17 @@ function AdminMembersContent() {
                       Les utilisateurs avec ces emails seront automatiquement ajoutés au workspace lors de leur connexion.
                     </CardDescription>
                   </div>
-                  <Button variant="ghost" size="sm" onClick={fetchWorkspaceData}>
+                  <Button variant="ghost" size="sm" aria-label="Actualiser les invitations" onClick={() => void fetchWorkspaceData()}>
                     <RefreshCw className={`h-4 w-4 ${loadingMembers ? 'animate-spin' : ''}`} />
                   </Button>
                 </div>
               </CardHeader>
               <CardContent>
-                {invites.length === 0 ? (
+                {workspaceLoadFailed ? null : loadingMembers ? (
+                  <div className="flex justify-center py-8">
+                    <RadarSpinner className="h-6 w-6 animate-spin text-primary" />
+                  </div>
+                ) : invites.length === 0 ? (
                   <div className="text-center py-8 text-gray-500">
                     <Mail className="h-12 w-12 mx-auto mb-3 text-gray-300" />
                     <p>Aucune invitation en cours</p>
@@ -580,6 +579,7 @@ function AdminMembersContent() {
                               <Button
                                 variant="ghost"
                                 size="sm"
+                                aria-label={`Annuler l’invitation de ${invite.email}`}
                                 className="text-red-600 hover:text-red-700 hover:bg-red-50"
                                 onClick={() => handleDeleteInvite(invite.id)}
                               >
