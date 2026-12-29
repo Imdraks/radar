@@ -459,10 +459,12 @@ class CalendarEvent(Base):
         Index("ix_calendar_events_project_id", "project_id"),
         Index("ix_calendar_events_start", "start"),
         Index("ix_calendar_events_type", "type"),
+        Index("ix_calendar_events_workspace_start", "workspace_id", "start"),
         {"extend_existing": True}
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    workspace_id: Mapped[Optional[int]] = mapped_column(ForeignKey("workspaces.id"))
     
     # Relation projet (optionnel)
     project_id: Mapped[Optional[int]] = mapped_column(ForeignKey("projects.id"))

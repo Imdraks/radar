@@ -17,6 +17,33 @@ def load_migration(name):
     return module
 
 
+def test_calendar_migration_attributes_only_events_with_a_consistent_project(engine):
+    with engine.begin() as connection:
+        schema = 'migration_' + uuid4().hex
+        connection.execute(text(f'CREATE SCHEMA {schema}'))
+        connection.execute(text(f'SET LOCAL search_path TO {schema}'))
+        connection.execute(text('CREATE TABLE clients (id integer primary key, workspace_id integer)'))
+        connection.execute(text('CREATE TABLE projects (id integer primary key, client_id integer, workspace_id integer)'))
+        connection.execute(text(
+            'CREATE TABLE calendar_events (id integer primary key, project_id integer, '
+            'workspace_id integer not null, start timestamp)'
+        ))
+        connection.execute(text('INSERT INTO clients VALUES (1, 2)'))
+        connection.execute(text('INSERT INTO projects VALUES (1, 1, NULL), (2, 1, 1)'))
+        connection.execute(text(
+            'INSERT INTO calendar_events (id, project_id, workspace_id) '
+            'VALUES (1, 1, 1), (2, NULL, 1), (3, 2, 1)'
+        ))
+        migration = load_migration('070_calendar_workspace_scope.py')
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            rows = connection.execute(text('SELECT id, workspace_id FROM calendar_events ORDER BY id')).all()
+            assert rows == [(1, 2), (2, None), (3, None)]
+            with pytest.raises(RuntimeError, match='workspace ownership'):
+                migration.downgrade()
+        connection.execute(text(f'DROP SCHEMA {schema} CASCADE'))
+
+
 def test_subscription_migration_preserves_seats_and_is_reversible(engine):
     with engine.connect() as connection, connection.begin():
         schema = 'migration_' + uuid4().hex
