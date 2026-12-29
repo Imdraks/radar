@@ -110,8 +110,17 @@ jobs:
       - run: node ../scripts/contact-submission.test.mjs
       - run: node ../scripts/mascot-expressions.test.mjs
       - run: npm run type-check
-      - name: Build frontend deployment image with a test analytics ID
-        run: docker build --build-arg "NEXT_PUBLIC_GA_ID=$RADAR_TEST_ANALYTICS_ID" --tag radar-frontend-qa .
+      - name: Build the production Compose frontend with a test analytics ID
+        env:
+          POSTGRES_USER: radar_fixture
+          POSTGRES_PASSWORD: local_compose_only
+          POSTGRES_DB: radar_fixture
+        run: |
+          touch ../.env
+          compose=(docker compose --project-name radar-ci --env-file ../.env --file ../docker-compose.prod.yml)
+          env -u NEXT_PUBLIC_GA_ID "${compose[@]}" config --format json frontend |
+            python -c 'import json, sys; frontend = json.load(sys.stdin)["services"]["frontend"]; assert frontend["build"]["args"]["NEXT_PUBLIC_GA_ID"] == ""; assert "NEXT_PUBLIC_GA_ID" not in frontend.get("environment", {})'
+          NEXT_PUBLIC_GA_ID="${RADAR_TEST_ANALYTICS_ID:?Identifiant GA4 de recette requis}" "${compose[@]}" build frontend
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -120,7 +129,7 @@ jobs:
       - name: Browser regression (explicit API fixtures)
         run: |
           docker run --detach --rm --name radar-frontend-qa \
-            --publish 127.0.0.1:3000:3000 radar-frontend-qa
+            --publish 127.0.0.1:3000:3000 radar-ci-frontend
           trap 'docker logs radar-frontend-qa; docker stop radar-frontend-qa' EXIT
           for attempt in {1..30}; do
             if curl -fsS http://127.0.0.1:3000/login >/dev/null; then break; fi
