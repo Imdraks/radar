@@ -2,13 +2,14 @@
 
 import asyncio, json, os
 from pathlib import Path
+from tempfile import gettempdir
 from urllib.parse import urlparse, parse_qs
 from playwright.async_api import async_playwright, expect
 
 BASE = os.environ.get("RADAR_UI_BASE_URL", "http://127.0.0.1:3000")
 if urlparse(BASE).hostname not in {"localhost", "127.0.0.1"}:
     raise RuntimeError("Local fixtures only")
-OUT = Path("/tmp/radar-workflows-ui")
+OUT = Path(gettempdir()) / "radar-workflows-ui"
 OUT.mkdir(exist_ok=True)
 USER = {
     "id": 7,
@@ -96,6 +97,16 @@ async def main():
                     made.append(route.request.post_data_json)
                     data = {"url": "/events/42", "event_id": 42, "project_id": 12}
                     status = 201
+                elif path == "/api/v1/events/42":
+                    assert parse_qs(url.query).get("workspace_id") == ["1"]
+                    data = {
+                        "event": {
+                            "id": 42, "project_id": 12, "name": "TEST Concert programmé",
+                            "venue": "Salle de recette", "starts_at": "2026-11-20T12:00:00",
+                            "ends_at": "2026-11-20T23:00:00", "forecast_budget": "1420.50",
+                        },
+                        "artists": [{"id": "test-artist", "name": "TEST Artiste programmé"}],
+                    }
                 elif path.endswith("/workbench/search"):
                     assert parse_qs(url.query).get("workspace_id") == ["1"]
                     data = [
@@ -168,6 +179,10 @@ async def main():
             await page.get_by_role("button", name="Créer la production").click()
             await page.wait_for_url("**/events/42")
             assert made[-1]["starts_at"] == "2026-11-20T12:00:00"
+            await expect(page.get_by_role("heading", name="TEST Concert programmé", exact=True)).to_be_visible()
+            await expect(page.get_by_role("link", name="TEST Artiste programmé", exact=True)).to_have_attribute("href", "/discovery/test-artist")
+            await expect(page.get_by_role("link", name="Production, documents et tâches", exact=True)).to_have_attribute("href", "/projects/12")
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             await page.goto(BASE + "/integrations", wait_until="networkidle")
             await expect(
                 page.get_by_text("Configuré · disponibilité à vérifier", exact=True)
@@ -207,7 +222,7 @@ async def main():
             assert not errors, errors
             await context.close()
             print(
-                f"PASS workflows {width}px: errors, templates, relative deadlines, integration honesty, scoped search, review and fragment removal",
+                f"PASS workflows {width}px: templates, event details, integration honesty, scoped search and external review",
                 flush=True,
             )
         await browser.close()
