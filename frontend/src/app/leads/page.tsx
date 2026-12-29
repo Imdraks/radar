@@ -103,25 +103,31 @@ const TAG_COLORS = [
 ];
 
 function LeadsContent() {
-  const { filters, page, perPage, setPage, setPerPage } = useFiltersStore();
+  const { filters, page, perPage, setFilters, setPage, setPerPage } = useFiltersStore();
   const [viewMode, setViewMode] = useState<ViewMode>("list");
   const [selectedLeads, setSelectedLeads] = useState<Set<number>>(new Set());
   const [favorites, setFavorites] = useState<Set<number>>(new Set());
-  const [sortBy, setSortBy] = useState<string>("score");
-  const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
+  const sortOrder = filters.sort_order ?? "desc";
   const queryClient = useQueryClient();
 
   const { data, isLoading, error } = useQuery<PaginatedResponse<Opportunity>>({
-    queryKey: ["leads", filters, page, perPage, sortBy, sortOrder],
+    queryKey: ["leads", filters, page, perPage],
     queryFn: () =>
       opportunitiesApi.getAll({
-        ...filters,
-        status: filters.status?.join(","),
-        category: filters.category?.join(","),
-        source_type: filters.source_type?.join(","),
+        q: filters.search,
+        statuses: filters.status?.join(","),
+        categories: filters.category?.join(","),
+        source_types: filters.source_type?.join(","),
+        region: filters.region,
+        min_budget: filters.budget_min,
+        max_budget: filters.budget_max,
+        min_score: filters.score_min,
+        deadline_before: filters.deadline_before,
+        deadline_after: filters.deadline_after,
+        assigned_to_user_id: filters.assigned_to_id,
         page,
-        per_page: perPage,
-        sort_by: sortBy,
+        size: perPage,
+        sort_by: filters.sort_by ?? "score",
         sort_order: sortOrder,
       }),
   });
@@ -342,16 +348,16 @@ function LeadsContent() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              <DropdownMenuItem onClick={() => { setSortBy("score"); setSortOrder("desc"); }}>
+              <DropdownMenuItem onClick={() => setFilters({ sort_by: "score", sort_order: "desc" })}>
                 Score (décroissant)
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => { setSortBy("deadline_at"); setSortOrder("asc"); }}>
+              <DropdownMenuItem onClick={() => setFilters({ sort_by: "deadline_at", sort_order: "asc" })}>
                 Deadline (croissant)
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => { setSortBy("budget_amount"); setSortOrder("desc"); }}>
+              <DropdownMenuItem onClick={() => setFilters({ sort_by: "budget_amount", sort_order: "desc" })}>
                 Budget (décroissant)
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => { setSortBy("created_at"); setSortOrder("desc"); }}>
+              <DropdownMenuItem onClick={() => setFilters({ sort_by: "created_at", sort_order: "desc" })}>
                 Plus récent
               </DropdownMenuItem>
             </DropdownMenuContent>

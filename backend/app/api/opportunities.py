@@ -15,7 +15,7 @@ from app.db import get_db
 from app.db.models.user import User
 from app.db.models.opportunity import (
     Opportunity, OpportunityNote, OpportunityTask, OpportunityTag,
-    OpportunityStatus, OpportunityCategory, SourceType
+    OpportunityStatus, OpportunityCategory, SourceType, TaskStatus
 )
 from app.schemas.opportunity import (
     OpportunityResponse, OpportunityListResponse, OpportunityUpdate,
@@ -23,7 +23,7 @@ from app.schemas.opportunity import (
     TaskCreate, TaskUpdate, TaskResponse,
     BudgetStatsResponse
 )
-from app.api.deps import get_current_user, require_bizdev, require_admin, require_workspace_member, get_user_workspace_id
+from app.api.deps import require_bizdev, require_admin, require_workspace_member, get_user_workspace_id
 
 router = APIRouter(prefix="/opportunities", tags=["opportunities"])
 
@@ -43,6 +43,7 @@ def list_opportunities(
     region: Optional[str] = None,
     source_name: Optional[str] = None,
     source_type: Optional[SourceType] = None,
+    source_types: Optional[str] = None,
     q: Optional[str] = None,
     deadline_before: Optional[datetime] = None,
     deadline_after: Optional[datetime] = None,
@@ -67,15 +68,19 @@ def list_opportunities(
     # Apply filters
     if status:
         query = query.filter(Opportunity.status == status)
-    if statuses:
-        status_list = [OpportunityStatus(s.strip()) for s in statuses.split(",")]
-        query = query.filter(Opportunity.status.in_(status_list))
-    
     if category:
         query = query.filter(Opportunity.category == category)
-    if categories:
-        cat_list = [OpportunityCategory(c.strip()) for c in categories.split(",")]
-        query = query.filter(Opportunity.category.in_(cat_list))
+    for column, enum_type, values in (
+        (Opportunity.status, OpportunityStatus, statuses),
+        (Opportunity.category, OpportunityCategory, categories),
+        (Opportunity.source_type, SourceType, source_types),
+    ):
+        if values:
+            try:
+                options = [enum_type(value.strip()) for value in values.split(",")]
+            except ValueError:
+                raise HTTPException(422, "Valeur de filtre invalide") from None
+            query = query.filter(column.in_(options))
     
     if min_score is not None:
         query = query.filter(Opportunity.score >= min_score)
@@ -359,13 +364,12 @@ def merge_opportunities(
 def list_notes(
     opportunity_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    workspace_id: int = Depends(get_user_workspace_id),
 ):
     """List notes for an opportunity"""
-    ws_id = current_user.workspace_id
     opp = db.query(Opportunity).filter(
         Opportunity.id == opportunity_id,
-        Opportunity.workspace_id == ws_id
+        Opportunity.workspace_id == workspace_id
     ).first()
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity not found")
@@ -381,12 +385,12 @@ def create_note(
     note_data: NoteCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_bizdev),
+    workspace_id: int = Depends(get_user_workspace_id),
 ):
     """Create a note on an opportunity"""
-    ws_id = current_user.workspace_id
     opportunity = db.query(Opportunity).filter(
         Opportunity.id == opportunity_id,
-        Opportunity.workspace_id == ws_id
+        Opportunity.workspace_id == workspace_id
     ).first()
     if not opportunity:
         raise HTTPException(
@@ -410,13 +414,12 @@ def create_note(
 def list_tasks(
     opportunity_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    workspace_id: int = Depends(get_user_workspace_id),
 ):
     """List tasks for an opportunity"""
-    ws_id = current_user.workspace_id
     opp = db.query(Opportunity).filter(
         Opportunity.id == opportunity_id,
-        Opportunity.workspace_id == ws_id
+        Opportunity.workspace_id == workspace_id
     ).first()
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity not found")
@@ -426,18 +429,17 @@ def list_tasks(
     return tasks
 
 
-@router.post("/{opportunity_id}/tasks", response_model=TaskResponse)
+@router.post("/{opportunity_id}/tasks", response_model=TaskResponse, dependencies=[Depends(require_bizdev)])
 def create_task(
     opportunity_id: int,
     task_data: TaskCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_bizdev),
+    workspace_id: int = Depends(get_user_workspace_id),
 ):
     """Create a task on an opportunity"""
-    ws_id = current_user.workspace_id
     opportunity = db.query(Opportunity).filter(
         Opportunity.id == opportunity_id,
-        Opportunity.workspace_id == ws_id
+        Opportunity.workspace_id == workspace_id
     ).first()
     if not opportunity:
         raise HTTPException(
@@ -458,19 +460,18 @@ def create_task(
     return task
 
 
-@router.patch("/{opportunity_id}/tasks/{task_id}", response_model=TaskResponse)
+@router.patch("/{opportunity_id}/tasks/{task_id}", response_model=TaskResponse, dependencies=[Depends(require_bizdev)])
 def update_task(
     opportunity_id: int,
     task_id: int,
     task_data: TaskUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_bizdev),
+    workspace_id: int = Depends(get_user_workspace_id),
 ):
     """Update a task"""
-    ws_id = current_user.workspace_id
     opp = db.query(Opportunity).filter(
         Opportunity.id == opportunity_id,
-        Opportunity.workspace_id == ws_id
+        Opportunity.workspace_id == workspace_id
     ).first()
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity not found")
@@ -489,9 +490,11 @@ def update_task(
     for field, value in update_dict.items():
         setattr(task, field, value)
     
-    # Set completed_at if status changed to DONE
-    if task_data.status == "DONE" and task.completed_at is None:
-        task.completed_at = datetime.utcnow()
+    if "status" in update_dict:
+        if task.status == TaskStatus.DONE:
+            task.completed_at = task.completed_at or datetime.utcnow()
+        else:
+            task.completed_at = None
     
     db.commit()
     db.refresh(task)

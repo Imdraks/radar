@@ -24,34 +24,13 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { cn } from "@/lib/utils";
-
-const STATUS_OPTIONS = [
-  { value: "new", label: "Nouveau" },
-  { value: "to_qualify", label: "À qualifier" },
-  { value: "qualified", label: "Qualifié" },
-  { value: "in_progress", label: "En cours" },
-  { value: "submitted", label: "Soumis" },
-  { value: "won", label: "Gagné" },
-  { value: "lost", label: "Perdu" },
-  { value: "archived", label: "Archivé" },
-];
-
-const CATEGORY_OPTIONS = [
-  { value: "appel_offres", label: "Appel d'offres" },
-  { value: "partenariat", label: "Partenariat" },
-  { value: "sponsoring", label: "Sponsoring" },
-  { value: "privatisation", label: "Privatisation" },
-  { value: "production", label: "Production" },
-  { value: "prestation", label: "Prestation" },
-  { value: "autre", label: "Autre" },
-];
+import { cn, OPPORTUNITY_STATUSES, OPPORTUNITY_CATEGORIES } from "@/lib/utils";
 
 const SOURCE_TYPE_OPTIONS = [
-  { value: "email", label: "Email" },
-  { value: "rss", label: "RSS" },
-  { value: "html", label: "HTML" },
-  { value: "api", label: "API" },
+  { value: "EMAIL", label: "Email" },
+  { value: "RSS", label: "RSS" },
+  { value: "HTML", label: "HTML" },
+  { value: "API", label: "API" },
 ];
 
 const REGION_OPTIONS = [
@@ -80,6 +59,8 @@ export function LeadFilters() {
     queryFn: () => opportunitiesApi.getBudgetStats(),
     staleTime: 60000,
   });
+  const minBudget = Number(budgetStats?.min_budget);
+  const maxBudget = Number(budgetStats?.max_budget);
 
   // Calculate active filter count
   const activeFilterCount = useMemo(() => {
@@ -182,8 +163,8 @@ export function LeadFilters() {
             <SelectItem value="score-asc">Score (croissant)</SelectItem>
             <SelectItem value="deadline_at-asc">Deadline (proche)</SelectItem>
             <SelectItem value="deadline_at-desc">Deadline (loin)</SelectItem>
-            <SelectItem value="ingested_at-desc">Plus récent</SelectItem>
-            <SelectItem value="ingested_at-asc">Plus ancien</SelectItem>
+            <SelectItem value="created_at-desc">Plus récent</SelectItem>
+            <SelectItem value="created_at-asc">Plus ancien</SelectItem>
             <SelectItem value="budget_amount-desc">Budget (décroissant)</SelectItem>
             <SelectItem value="budget_amount-asc">Budget (croissant)</SelectItem>
           </SelectContent>
@@ -215,7 +196,7 @@ export function LeadFilters() {
               <div className="space-y-2">
                 <Label>Statut</Label>
                 <div className="flex flex-wrap gap-2">
-                  {STATUS_OPTIONS.map((option) => (
+                  {OPPORTUNITY_STATUSES.map((option) => (
                     <Badge
                       key={option.value}
                       variant={filters.status?.includes(option.value) ? "default" : "outline"}
@@ -232,7 +213,7 @@ export function LeadFilters() {
               <div className="space-y-2">
                 <Label>Catégorie</Label>
                 <div className="flex flex-wrap gap-2">
-                  {CATEGORY_OPTIONS.map((option) => (
+                  {OPPORTUNITY_CATEGORIES.map((option) => (
                     <Badge
                       key={option.value}
                       variant={filters.category?.includes(option.value) ? "default" : "outline"}
@@ -287,14 +268,14 @@ export function LeadFilters() {
               </div>
 
               {/* Budget Filter with Histogram */}
-              {budgetStats && budgetStats.histogram?.length > 0 && (
+              {budgetStats?.histogram?.length > 0 && minBudget < maxBudget && (
                 <BudgetFilter
-                  min={budgetStats.min}
-                  max={budgetStats.max}
+                  min={minBudget}
+                  max={maxBudget}
                   histogram={budgetStats.histogram}
                   value={[
-                    filters.budget_min ?? budgetStats.min,
-                    filters.budget_max ?? budgetStats.max,
+                    filters.budget_min ?? minBudget,
+                    filters.budget_max ?? maxBudget,
                   ]}
                   onChange={handleBudgetChange}
                 />
@@ -341,7 +322,7 @@ export function LeadFilters() {
         <div className="flex flex-wrap gap-2">
           {filters.status?.map((status) => (
             <Badge key={status} variant="secondary" className="gap-1">
-              {STATUS_OPTIONS.find((s) => s.value === status)?.label}
+              {OPPORTUNITY_STATUSES.find((s) => s.value === status)?.label}
               <X
                 className="h-3 w-3 cursor-pointer"
                 onClick={() => handleStatusChange(status)}
@@ -350,7 +331,7 @@ export function LeadFilters() {
           ))}
           {filters.category?.map((category) => (
             <Badge key={category} variant="secondary" className="gap-1">
-              {CATEGORY_OPTIONS.find((c) => c.value === category)?.label}
+              {OPPORTUNITY_CATEGORIES.find((c) => c.value === category)?.label}
               <X
                 className="h-3 w-3 cursor-pointer"
                 onClick={() => handleCategoryChange(category)}
