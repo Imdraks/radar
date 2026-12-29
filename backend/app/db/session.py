@@ -2,31 +2,41 @@
 Database session configuration
 """
 from sqlalchemy import create_engine, event
+from sqlalchemy.engine import Engine, URL
 from sqlalchemy.orm import sessionmaker, Session, with_loader_criteria
 from sqlalchemy.pool import QueuePool
 from typing import Generator
 
 from app.core.config import settings
 
-# Create engine with optimized pool settings
-engine = create_engine(
-    settings.database_url,
-    poolclass=QueuePool,
-    pool_pre_ping=True,      # Verify connections before use
-    pool_size=20,            # Base pool size
-    max_overflow=30,         # Additional connections when pool is full
-    pool_timeout=30,         # Seconds to wait for connection
-    pool_recycle=1800,       # Recycle connections after 30 minutes
-    echo=False,              # Disable SQL logging in production
-)
+def _set_postgres_statement_timeout(dbapi_connection, _connection_record):
+    # Apply the session limit outside a transaction so rollback does not undo it.
+    autocommit = dbapi_connection.autocommit
+    dbapi_connection.autocommit = True
+    try:
+        with dbapi_connection.cursor() as cursor:
+            cursor.execute("SET SESSION statement_timeout = 30000")
+    finally:
+        dbapi_connection.autocommit = autocommit
 
 
-# Optimize SQLAlchemy queries
-@event.listens_for(engine, "before_cursor_execute")
-def receive_before_cursor_execute(conn, cursor, statement, parameters, context, executemany):
-    # Add query timeout for PostgreSQL (30 seconds)
-    if settings.database_url.startswith("postgresql"):
-        cursor.execute("SET statement_timeout = 30000")
+def create_database_engine(database_url: str | URL) -> Engine:
+    engine = create_engine(
+        database_url,
+        poolclass=QueuePool,
+        pool_pre_ping=True,
+        pool_size=20,
+        max_overflow=30,
+        pool_timeout=30,
+        pool_recycle=1800,
+        echo=False,
+    )
+    if engine.dialect.name == "postgresql":
+        event.listen(engine, "connect", _set_postgres_statement_timeout)
+    return engine
+
+
+engine = create_database_engine(settings.database_url)
 
 
 # Session factory with optimizations

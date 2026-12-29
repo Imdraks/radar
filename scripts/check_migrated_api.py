@@ -2,9 +2,12 @@
 Called only by the isolated migration harness; API providers are not invoked.
 """
 
-from datetime import datetime, date, timedelta
-from uuid import uuid4
+from datetime import date, timedelta
+from io import BytesIO
+import json
 from unittest.mock import patch
+from zipfile import ZipFile
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from fastapi.testclient import TestClient
 
@@ -14,10 +17,11 @@ def run(engine):
         raise RuntimeError("Migrated API check requires a migration-harness database")
     from app.main import app
     from app.db import get_db
+    from app.db.session import create_database_engine
     from app.db.models.user import User, Role
     from app.db.models.workspace import Workspace
     from app.db.models.billing import BillingClient
-    from app.core.security import get_password_hash, create_access_token
+    from app.core.security import get_password_hash
 
     with Session(engine) as db:
         user = User(
@@ -47,6 +51,7 @@ def run(engine):
         )
         db.add(ws)
         db.flush()
+        workspace_id = ws.id
         customer = BillingClient(
             workspace_id=ws.id,
             name="TEST customer",
@@ -61,13 +66,20 @@ def run(engine):
         customer_id = customer.id
         db.commit()
 
+    api_engine = create_database_engine(engine.url)
+
     def database():
-        with Session(engine) as db:
+        with Session(api_engine) as db:
             yield db
 
     original = dict(app.dependency_overrides)
     app.dependency_overrides[get_db] = database
     try:
+        with api_engine.connect() as connection:
+            assert connection.scalar(text("SHOW statement_timeout")) == "30s"
+            connection.rollback()
+            assert connection.scalar(text("SHOW statement_timeout")) == "30s"
+
         with patch(
             "app.api.agency_projects.create_project_drive_structure_task",
             lambda **kwargs: None,
@@ -117,6 +129,17 @@ def run(engine):
                 assert [(event["id"], event["project_id"]) for event in events.json()] == [
                     (calendar_id, project_id),
                 ]
+                if project_id is None:
+                    exported = client.get(
+                        "/api/v1/privacy/workspace-export",
+                        headers=headers,
+                        params={"workspace_id": workspace_id},
+                    )
+                    assert exported.status_code == 200
+                    assert exported.headers["content-type"] == "application/zip"
+                    with ZipFile(BytesIO(exported.content)) as archive:
+                        rows = json.loads(archive.read("data/calendar_events.json"))
+                    assert [row["id"] for row in rows] == [calendar_id]
                 assert client.delete(f"{calendar}/{calendar_id}", headers=headers).status_code == 200
 
             event = client.post(
@@ -165,10 +188,11 @@ def run(engine):
             assert paid.status_code == 200, paid.text
             assert client.get(path + "/pdf", headers=headers).status_code == 200
             print(
-                "PASS migrated API: real login, project/detail, calendar with and without project, "
+                "PASS migrated API: real login, project/detail, calendar and workspace export, "
                 "event, invoice issue/payment/PDF, forbidden transition",
                 flush=True,
             )
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(original)
+        api_engine.dispose()
