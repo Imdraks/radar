@@ -2,6 +2,7 @@
 import { workspaceFetch } from "@/lib/workspace-fetch";
 
 import { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import {
   FileText,
   Plus,
@@ -24,6 +25,9 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
@@ -84,6 +88,7 @@ function ProductionContent() {
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [draggedItem, setDraggedItem] = useState<ProductionItem | null>(null);
+  const [moving, setMoving] = useState(false);
   
   // View/Edit/Delete states
   const [selectedItem, setSelectedItem] = useState<ProductionItem | null>(null);
@@ -143,25 +148,30 @@ function ProductionContent() {
     e.preventDefault();
   };
 
-  const handleDrop = async (newStatus: string) => {
-    if (!draggedItem || draggedItem.status === newStatus) {
-      setDraggedItem(null);
-      return;
-    }
-
+  const moveDeliverable = async (item: ProductionItem, newStatus: string) => {
+    if (moving || item.status === newStatus) return;
+    setMoving(true);
     try {
       const token = localStorage.getItem('access_token');
-      await workspaceFetch(`/api/v1/agency/deliverables/${draggedItem.id}/status?status=${newStatus}`, {
+      const response = await workspaceFetch(`/api/v1/agency/deliverables/${item.id}/status?status=${encodeURIComponent(newStatus)}`, {
         method: 'PUT',
         headers: { 'Authorization': `Bearer ${token}` },
       });
-      
+      if (!response.ok) {
+        toast.error('Impossible de changer le statut du livrable.');
+        return;
+      }
       await fetchData();
-    } catch (err) {
-      console.error('Failed to update status:', err);
+    } catch {
+      toast.error('Impossible de changer le statut du livrable.');
     } finally {
-      setDraggedItem(null);
+      setMoving(false);
     }
+  };
+
+  const handleDrop = (newStatus: string) => {
+    if (draggedItem) void moveDeliverable(draggedItem, newStatus);
+    setDraggedItem(null);
   };
 
   const handleCreateDeliverable = async (e: React.FormEvent) => {
@@ -220,7 +230,7 @@ function ProductionContent() {
     setEditItem({
       name: item.name,
       type: item.type || '',
-      due_date: item.due_date || '',
+      due_date: item.due_date?.slice(0, 10) ?? '',
       link: item.link || '',
     });
     setShowEditModal(true);
@@ -228,6 +238,8 @@ function ProductionContent() {
 
   const handleSaveEdit = async () => {
     if (!selectedItem) return;
+    const { due_date, ...details } = editItem;
+    const previousDate = selectedItem.due_date?.slice(0, 10) ?? '';
     try {
       const token = localStorage.getItem('access_token');
       const response = await workspaceFetch(`/api/v1/agency/deliverables/${selectedItem.id}`, {
@@ -237,8 +249,8 @@ function ProductionContent() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          ...editItem,
-          due_date: editItem.due_date || null,
+          ...details,
+          ...(due_date !== previousDate ? { due_date: due_date || null } : {}),
         }),
       });
       if (response.ok) {
@@ -277,7 +289,7 @@ function ProductionContent() {
     <div className="h-full flex flex-col">
       {/* Header */}
       <div className="px-6 py-4 bg-white border-b border-gray-200">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-[28px] font-semibold tracking-tight text-foreground">Production</h1>
             <p className="text-gray-600">
@@ -322,6 +334,7 @@ function ProductionContent() {
                     key={item.id}
                     draggable
                     onDragStart={() => handleDragStart(item)}
+                    onDragEnd={() => setDraggedItem(null)}
                     className={`bg-white rounded-lg shadow-sm border p-4 cursor-move hover:shadow-md transition-shadow ${
                       item.is_urgent ? 'border-amber-300' : 'border-gray-100'
                     } ${draggedItem?.id === item.id ? 'opacity-50' : ''}`}
@@ -330,7 +343,7 @@ function ProductionContent() {
                       <h4 className="font-medium text-gray-900 line-clamp-2">{item.name}</h4>
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <button className="p-1 hover:bg-gray-100 rounded">
+                          <button aria-label={`Actions pour ${item.name}`} className="grid h-8 w-8 shrink-0 place-items-center rounded hover:bg-gray-100">
                             <MoreHorizontal className="h-4 w-4 text-gray-400" />
                           </button>
                         </DropdownMenuTrigger>
@@ -343,6 +356,19 @@ function ProductionContent() {
                             <Edit className="h-4 w-4 mr-2" />
                             Modifier
                           </DropdownMenuItem>
+                          <DropdownMenuSub>
+                            <DropdownMenuSubTrigger disabled={moving}>Changer le statut</DropdownMenuSubTrigger>
+                            <DropdownMenuSubContent>
+                              {data.columns.filter((target) => target.status !== item.status).map((target) => (
+                                <DropdownMenuItem
+                                  key={target.status}
+                                  onSelect={() => void moveDeliverable(item, target.status)}
+                                >
+                                  {target.label}
+                                </DropdownMenuItem>
+                              ))}
+                            </DropdownMenuSubContent>
+                          </DropdownMenuSub>
                           <DropdownMenuSeparator />
                           <DropdownMenuItem className="text-red-600" onClick={() => handleDeleteItem(item)}>
                             <Trash2 className="h-4 w-4 mr-2" />
@@ -549,6 +575,7 @@ function ProductionContent() {
             <div className="flex items-center justify-between p-4 border-b border-gray-200">
               <h2 className="text-lg font-semibold">Détails du livrable</h2>
               <button
+                aria-label="Fermer"
                 onClick={() => { setShowViewModal(false); setSelectedItem(null); }}
                 className="p-1 hover:bg-gray-100 rounded"
               >
@@ -659,8 +686,9 @@ function ProductionContent() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Date limite</label>
+                  <label htmlFor="edit-deliverable-date" className="block text-sm font-medium text-gray-700 mb-1">Date limite</label>
                   <input
+                    id="edit-deliverable-date"
                     type="date"
                     value={editItem.due_date}
                     onChange={(e) => setEditItem({ ...editItem, due_date: e.target.value })}

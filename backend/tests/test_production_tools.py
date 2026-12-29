@@ -48,6 +48,27 @@ def grant(client, headers, item, query=""):
     return data, parse_qs(urlsplit(data["url"]).fragment)["token"][0]
 
 
+def test_board_preserves_or_clears_the_deliverable_deadline(
+    client, headers, actors, db_session
+):
+    _, item = project(db_session, actors[1][0])
+    item.due_date = datetime(2030, 1, 15, 14, 30)
+    db_session.commit()
+    url = f"/api/v1/agency/deliverables/{item.id}"
+
+    renamed = client.put(url, headers=headers(), json={"name": "Clip final"})
+    assert renamed.status_code == 200
+    assert renamed.json()["due_date"] == "2030-01-15T14:30:00"
+
+    cleared = client.put(url, headers=headers(), json={"due_date": None})
+    assert cleared.status_code == 200
+    assert client.get(url, headers=headers()).json()["due_date"] is None
+
+    moved = client.put(url + "/status", headers=headers(), params={"status": "delivered"})
+    assert moved.status_code == 200
+    assert client.get(url, headers=headers()).json()["status"] == "delivered"
+
+
 def test_template_instantiation_is_atomic_and_scoped(
     client, headers, actors, db_session
 ):

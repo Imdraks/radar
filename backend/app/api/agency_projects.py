@@ -676,7 +676,7 @@ async def update_deliverable(
         d.type = deliverable_in.type
     if deliverable_in.status is not None:
         d.status = deliverable_in.status.value
-    if deliverable_in.due_date is not None:
+    if "due_date" in deliverable_in.model_fields_set:
         d.due_date = deliverable_in.due_date
     if deliverable_in.link is not None:
         d.link = deliverable_in.link
@@ -692,7 +692,7 @@ async def update_deliverable(
 @router.put("/deliverables/{deliverable_id}/status")
 async def update_deliverable_status(
     deliverable_id: int,
-    status: str,
+    status: DeliverableStatusEnum,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_workspace_member)
 ):
@@ -706,7 +706,7 @@ async def update_deliverable_status(
     if not d:
         raise HTTPException(status_code=404, detail="Deliverable not found")
     
-    d.status = status
+    d.status = DeliverableStatus(status.value)
     db.commit()
     
     return {"status": "updated", "new_status": status}
