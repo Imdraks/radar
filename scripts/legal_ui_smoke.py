@@ -318,7 +318,7 @@ async def main():
             assert (
                 contract_file.suggested_filename == "radar-contracts-TEST-2026.1.json"
             )
-            downloaded = json.loads(Path(await contract_file.path()).read_text())
+            downloaded = json.loads(Path(await contract_file.path()).read_text(encoding="utf-8"))
             assert downloaded["documents"] == bundle["documents"]
             assert await page.get_by_text("TEST publisher", exact=False).count() > 0
             assert await page.evaluate(

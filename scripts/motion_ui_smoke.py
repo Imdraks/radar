@@ -43,9 +43,16 @@ async def main():
             # whether the cookie panel needs dismissing, especially on mobile.
             await expect(refuse).to_be_visible()
             await refuse.click()
-            field = page.locator('.radar-orbit-panel .radar-field')
-            await expect(field).to_have_css('animation-name',
-                                          'none' if reduced == 'reduce' else 'radar-signal-sweep')
+            labels = page.locator('.radar-orbit-panel .radar-orbit-label')
+            await expect(labels).to_have_count(4)
+            for label in await labels.all():
+                await expect(label).to_have_css(
+                    'animation-name', 'none' if reduced == 'reduce' else 'radar-label-enter'
+                )
+            if width >= 1024:
+                await expect(page.locator('main .radar-field')).to_have_css(
+                    'animation-name', 'none' if reduced == 'reduce' else 'radar-signal-sweep'
+                )
             await page.locator('#workflow').scroll_into_view_if_needed()
             assert await page.locator('#workflow').is_visible()
             if reduced == 'reduce':

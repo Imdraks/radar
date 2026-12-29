@@ -111,6 +111,7 @@ jobs:
       - run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: '1'
+          NEXT_PUBLIC_GA_ID: G-RADARQATEST
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -149,6 +150,7 @@ jobs:
         env:
           TESTING: 'true'
           RADAR_UI_BASE_URL: http://127.0.0.1:3000
+          RADAR_TEST_ANALYTICS_ID: G-RADARQATEST
   migration-history:
     name: Historical migration chain
     runs-on: ubuntu-latest

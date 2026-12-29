@@ -19,7 +19,7 @@ async def main():
     module = (ROOT / 'frontend/src/content/documentation.ts').as_uri()
     output = subprocess.run(['node', '--experimental-strip-types', '--input-type=module', '-e',
                              f'import {{ documentation }} from {json.dumps(module)}; console.log(JSON.stringify(documentation));'],
-                            capture_output=True, text=True, check=True)
+                            capture_output=True, encoding='utf-8', check=True)
     articles = json.loads(output.stdout)
     slugs = {article['slug'] for article in articles}
     assert len(slugs) == len(articles)
@@ -96,7 +96,7 @@ async def main():
             if width == 1440:
                 for article in articles:
                     await visit('/doc/' + article['slug'])
-                    assert await page.get_by_role('heading', name=article['title'], exact=True).count() == 1
+                    assert await page.get_by_role('heading', name=article['title'], exact=True).count() == 1, article['slug']
                 response = await page.goto(BASE + '/doc/guide-inexistant-test', wait_until='networkidle')
                 assert response.status == 404, response.status
                 await page.get_by_role('heading', name='Ce guide n’existe pas.', exact=True).wait_for()

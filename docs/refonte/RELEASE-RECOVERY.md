@@ -37,7 +37,9 @@ Les quatre files `celery,dossier_builder_gpt,web_enrichment,ingestion_standard` 
 
 YouTube/OAuth/messagerie et autres intégrations nécessitent vrais comptes et clés de recette dans le gestionnaire de secrets. Aucun paiement ni succès fournisseur n’est simulé en production. L’enregistrement de paiements reste une déclaration humaine. Le connecteur de facturation électronique est une interface de transport non configurée, sans transmission réelle ; ne pas annoncer une conformité réglementaire à partir d’un PDF.
 
-Le suivi navigateur est désactivé si `NEXT_PUBLIC_GA_ID` n’est pas configuré à la construction. Si activé, son script ne charge qu’après acceptation analytics ; GTM et son iframe ont été retirés. Le refus initial et le retrait ne doivent pas déclencher de requêtes analytiques. Les tokens SSE passent par Authorization et les WebSockets par sous-protocoles, jamais dans la query string ; le proxy ne journalise plus les arguments ni les referers.
+Le suivi navigateur reste désactivé tant que `NEXT_PUBLIC_GA_ID` n’est pas configuré à la construction. Radar charge la balise après accord sur l’accueil public et la page des offres, puis envoie des vues sans paramètres d’URL. Avant d’activer l’identifiant de production, désactiver la mesure améliorée et la détection des changements d’historique dans la propriété GA4, vérifier ses réglages de conservation et de partage, puis contrôler le réseau avant choix, après refus, après accord, lors du passage dans l’espace connecté et après retrait dans plusieurs onglets. Les tests navigateur utilisent un identifiant fictif et interceptent la balise.
+
+Les tokens SSE passent par Authorization et les WebSockets par sous-protocoles, jamais dans la query string ; le proxy ne journalise plus les arguments ni les referers.
 
 ## Recette de la bêta publique B2B
 
