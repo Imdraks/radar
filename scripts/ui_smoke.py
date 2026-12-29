@@ -9,6 +9,27 @@ BASE=os.environ.get('RADAR_UI_BASE_URL','http://localhost:3000')
 if urlparse(BASE).hostname not in {'localhost','127.0.0.1'}:
  raise RuntimeError('UI fixtures may only target a local test instance')
 
+
+async def check_discovery_filter_reset(page):
+    filters = page.get_by_role('button', name='Filtres', exact=True)
+    await filters.click()
+    reset = page.get_by_role('button', name='Réinitialiser les filtres', exact=True)
+    await expect(reset).to_be_in_viewport(ratio=1)
+
+    sign = page.get_by_role('checkbox', name='À signer', exact=True)
+    await sign.check()
+    await expect(page.get_by_role('button', name='Filtres 1', exact=True)).to_be_visible()
+    await expect(reset).to_be_in_viewport(ratio=1)
+    await reset.click()
+
+    await expect(reset).to_be_hidden()
+    await expect(filters).to_be_focused()
+    await filters.click()
+    await expect(sign).not_to_be_checked()
+    await page.keyboard.press('Escape')
+    await expect(reset).to_be_hidden()
+
+
 async def main():
  async with async_playwright() as p:
   browser=await p.chromium.launch(args=['--no-sandbox'], executable_path=os.environ.get('RADAR_BROWSER_PATH'))
@@ -133,7 +154,11 @@ async def main():
      tabs=page.get_by_role('navigation',name='Parcours '+group,exact=True)
      await tabs.wait_for()
      assert await tabs.get_by_role('link',name=label,exact=True).get_attribute('aria-current')=='page'
-     if path=='/discovery':assert await page.get_by_text('Accès rapide',exact=True).count()==0
+     if path=='/discovery':
+      assert await page.get_by_text('Accès rapide',exact=True).count()==0
+      if width==1440:await page.set_viewport_size({'width':1521,'height':722})
+      await check_discovery_filter_reset(page)
+      if width==1440:await page.set_viewport_size({'width':width,'height':height})
      if path=='/comparison':assert await page.get_by_role('button',name='Nouvelle sélection',exact=True).count()==1
      if plan=='business' and width==1440 and path in ['/comparison','/factures']:
       await page.screenshot(path='/tmp/radar-simplified-'+path.strip('/')+'.png',full_page=True)
@@ -181,4 +206,5 @@ async def main():
    print(f'{plan} {width}px: catalogue, requests, accueil, formulaire, menu clavier, responsive OK',flush=True)
    await context.close()
   await browser.close()
-asyncio.run(main())
+if __name__ == '__main__':
+    asyncio.run(main())
