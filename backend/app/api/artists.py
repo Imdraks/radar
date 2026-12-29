@@ -25,7 +25,8 @@ from app.db.models.discovery import (
     InputType,
 )
 from app.db.models.artist_analysis import ArtistAnalysis
-from app.workers.discovery_pipeline import run_enrichment_pipeline
+from app.workers.discovery_pipeline import active_enrichment_job, dispatch_enrichment_job
+from app.services.discovery_metrics import latest_spotify_payloads, monthly_listener_count
 
 router = APIRouter()
 
@@ -207,6 +208,7 @@ async def autocomplete(
         )
     ).limit(limit).all()
     
+    spotify_payloads = latest_spotify_payloads(db, [artist.id for artist in db_artists])
     for artist in db_artists:
         # Get latest computed metrics
         metrics = db.query(DiscoveryComputedMetrics).filter(
@@ -220,7 +222,9 @@ async def autocomplete(
             sources=["DB"],
             viberate_url=artist.viberate_url,
             spotify_artist_id=artist.spotify_artist_id,
-            monthly_listeners=metrics.monthly_listeners if metrics else None,
+            monthly_listeners=monthly_listener_count(
+                metrics.monthly_listeners if metrics else None, spotify_payloads.get(artist.id, {}),
+            ),
             genre=artist.genres[0] if artist.genres else None,
             country=artist.country,
             status="ANALYZED" if metrics else "NEW",
@@ -246,7 +250,7 @@ async def autocomplete(
                     display_name=analysis.artist_name,
                     avatar_url=analysis.image_url,
                     sources=["LEGACY"],
-                    monthly_listeners=analysis.spotify_monthly_listeners,
+                    monthly_listeners=monthly_listener_count(analysis.spotify_monthly_listeners, {}),
                     genre=analysis.genre,
                     status="ANALYZED",
                     score=int(analysis.ai_score) if analysis.ai_score else None,
@@ -398,7 +402,7 @@ async def search_artist(
 
 
 @router.post("/analyze", response_model=AnalyzeResponse)
-async def analyze_artist(
+def analyze_artist(
     request: AnalyzeRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -422,11 +426,9 @@ async def analyze_artist(
         raise HTTPException(status_code=400, detail="No valid input provided")
     
     # Check if there's already a running job for same input
-    existing_job = db.query(DiscoveryEnrichmentJob).filter(
-        DiscoveryEnrichmentJob.workspace_id == current_workspace.id,
-        DiscoveryEnrichmentJob.input_value == input_value,
-        DiscoveryEnrichmentJob.status.in_(["QUEUED", "RUNNING"]),
-    ).first()
+    existing_job = active_enrichment_job(
+        db, current_workspace.id, input_type=input_type, input_value=input_value,
+    )
     
     if existing_job:
         return AnalyzeResponse(
@@ -445,12 +447,7 @@ async def analyze_artist(
         status="QUEUED",
         progress_pct=0,
     )
-    db.add(job)
-    db.commit()
-    db.refresh(job)
-    
-    # Queue the pipeline task
-    run_enrichment_pipeline.delay(str(job.id))
+    dispatch_enrichment_job(db, job)
     
     return AnalyzeResponse(
         status="JOB_CREATED",
@@ -608,6 +605,7 @@ async def get_history(
     artists = query.order_by(desc(DiscoveryArtist.last_enriched_at)).offset(offset).limit(per_page).all()
     
     # Build items with metrics
+    spotify_payloads = latest_spotify_payloads(db, [artist.id for artist in artists])
     items = []
     for artist in artists:
         metrics = db.query(DiscoveryComputedMetrics).filter(
@@ -622,7 +620,9 @@ async def get_history(
             score=metrics.score if metrics else None,
             ai_tier=metrics.recommendation if metrics else None,
             growth_trend=metrics.timing_bucket if metrics else None,
-            monthly_listeners=metrics.monthly_listeners if metrics else None,
+            monthly_listeners=monthly_listener_count(
+                metrics.monthly_listeners if metrics else None, spotify_payloads.get(artist.id, {}),
+            ),
             fee_min=metrics.fee_estimate_min if metrics else None,
             fee_max=metrics.fee_estimate_max if metrics else None,
             data_quality=artist.data_quality,
@@ -705,7 +705,7 @@ async def get_statistics(
 
 
 @router.post("/{artist_id}/refresh", response_model=AnalyzeResponse)
-async def refresh_artist(
+def refresh_artist(
     artist_id: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -722,7 +722,13 @@ async def refresh_artist(
     
     # Create refresh job
     input_type = "VIBERATE_URL" if artist.viberate_url else "SPOTIFY_URL" if artist.spotify_artist_id else "NAME"
-    input_value = artist.viberate_url or f"https://open.spotify.com/artist/{artist.spotify_artist_id}" or artist.canonical_name
+    input_value = artist.viberate_url or (
+        f"https://open.spotify.com/artist/{artist.spotify_artist_id}"
+        if artist.spotify_artist_id else artist.canonical_name
+    )
+    existing_job = active_enrichment_job(db, current_workspace.id, artist_id=artist.id)
+    if existing_job:
+        return AnalyzeResponse(status="ALREADY_RUNNING", job_id=str(existing_job.id), artist_id=str(artist.id))
     
     job = DiscoveryEnrichmentJob(
         workspace_id=current_workspace.id,
@@ -733,11 +739,7 @@ async def refresh_artist(
         status="QUEUED",
         progress_pct=0,
     )
-    db.add(job)
-    db.commit()
-    db.refresh(job)
-    
-    run_enrichment_pipeline.delay(str(job.id))
+    dispatch_enrichment_job(db, job)
     
     return AnalyzeResponse(
         status="JOB_CREATED",
@@ -766,6 +768,7 @@ async def get_artist(
         DiscoveryComputedMetrics.artist_id == artist.id
     ).order_by(desc(DiscoveryComputedMetrics.computed_at)).first()
     
+    spotify_payload = latest_spotify_payloads(db, [artist.id]).get(artist.id, {})
     return {
         "id": str(artist.id),
         "canonical_name": artist.canonical_name,
@@ -783,7 +786,7 @@ async def get_artist(
             "recommendation": metrics.recommendation if metrics else None,
             "drivers": metrics.drivers if metrics else [],
             "penalties": metrics.penalties if metrics else [],
-            "monthly_listeners": metrics.monthly_listeners if metrics else None,
+            "monthly_listeners": monthly_listener_count(metrics.monthly_listeners, spotify_payload),
             "spotify_followers": metrics.spotify_followers if metrics else None,
             "velocity": metrics.velocity if metrics else None,
             "acceleration": metrics.acceleration if metrics else None,

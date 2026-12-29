@@ -98,7 +98,10 @@ def client(connection, monkeypatch):
     app.dependency_overrides[get_db] = database
     monkeypatch.setattr("app.api.map_calendar.cache_get", lambda *args: None)
     monkeypatch.setattr("app.core.cache.cache_get", lambda *args: None)
-    monkeypatch.setattr("app.workers.discovery_pipeline.run_enrichment_pipeline.delay", lambda *args: None)
+    from types import SimpleNamespace
+    from uuid import uuid4
+    monkeypatch.setattr("app.workers.discovery_pipeline.run_enrichment_pipeline.delay",
+                        lambda *args: SimpleNamespace(id=str(uuid4())))
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()

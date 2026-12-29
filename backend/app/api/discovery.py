@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Optional, List, Any
 from enum import Enum
 
-from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, or_, desc, func
@@ -30,7 +30,8 @@ from app.db.models.discovery import (
     InputType,
 )
 from app.db.models.artist_analysis import ArtistAnalysis
-from app.workers.discovery_pipeline import run_enrichment_pipeline
+from app.workers.discovery_pipeline import active_enrichment_job, dispatch_enrichment_job
+from app.services.discovery_metrics import latest_spotify_payloads, monthly_listener_count
 
 router = APIRouter(prefix="/discovery", tags=["discovery"])
 
@@ -249,6 +250,7 @@ async def get_discovery_feed(
     ).offset(offset).limit(limit).all()
     
     # Map to response
+    spotify_payloads = latest_spotify_payloads(db, [artist.id for _, artist in results])
     artists = []
     stale_threshold = datetime.utcnow() - timedelta(hours=24)
     
@@ -258,6 +260,9 @@ async def get_discovery_feed(
             DiscoveryComputedMetrics.artist_id == artist.id
         ).order_by(desc(DiscoveryComputedMetrics.computed_at)).first()
         
+        listeners = monthly_listener_count(
+            metrics.monthly_listeners if metrics else None, spotify_payloads.get(artist.id, {}),
+        )
         # Apply filters in memory (if any were specified)
         if timing:
             timing_list = [t.strip().upper() for t in timing.split(",")]
@@ -267,9 +272,9 @@ async def get_discovery_feed(
             continue
         if score_max is not None and (not metrics or metrics.score > score_max):
             continue
-        if listeners_min is not None and (not metrics or not metrics.monthly_listeners or metrics.monthly_listeners < listeners_min):
+        if listeners_min is not None and (listeners is None or listeners < listeners_min):
             continue
-        if listeners_max is not None and (not metrics or not metrics.monthly_listeners or metrics.monthly_listeners > listeners_max):
+        if listeners_max is not None and (listeners is None or listeners > listeners_max):
             continue
         if recommendation:
             rec_list = [r.strip().upper() for r in recommendation.split(",")]
@@ -295,7 +300,7 @@ async def get_discovery_feed(
             timing_label=timing_labels.get(metrics.timing_bucket) if metrics else None,
             score=metrics.score if metrics else 0,
             recommendation=metrics.recommendation if metrics else None,
-            monthly_listeners=metrics.monthly_listeners or None if metrics else None,
+            monthly_listeners=listeners,
             followers=metrics.spotify_followers or None if metrics else None,
             velocity=metrics.velocity if metrics else None,
             acceleration=metrics.acceleration if metrics else None,
@@ -324,9 +329,8 @@ async def get_discovery_feed(
 # ============================================================================
 
 @router.post("/search", response_model=JobResponse)
-async def search_artist(
+def search_artist(
     request: SearchRequest,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     workspace_id: int = Depends(get_user_workspace_id),
@@ -359,11 +363,9 @@ async def search_artist(
             )
     
     # Check for running job on same input
-    running_job = db.query(DiscoveryEnrichmentJob).filter(
-        DiscoveryEnrichmentJob.workspace_id == workspace_id,
-        DiscoveryEnrichmentJob.input_value == request.query,
-        DiscoveryEnrichmentJob.status.in_(["QUEUED", "RUNNING"]),
-    ).first()
+    running_job = active_enrichment_job(
+        db, workspace_id, input_type=request.input_type.value, input_value=request.query,
+    )
     
     if running_job:
         return JobResponse(
@@ -374,7 +376,7 @@ async def search_artist(
             status=running_job.status,
             current_step=running_job.current_step,
             progress=running_job.progress_pct,
-            started_at=running_job.started_at,
+            started_at=running_job.started_at or running_job.created_at,
         )
     
     # Create new enrichment job
@@ -387,12 +389,7 @@ async def search_artist(
         progress_pct=0,
         started_at=datetime.utcnow(),
     )
-    db.add(job)
-    db.commit()
-    db.refresh(job)
-    
-    # Trigger async pipeline
-    run_enrichment_pipeline.delay(str(job.id))
+    dispatch_enrichment_job(db, job)
     
     return JobResponse(
         id=str(job.id),
@@ -401,12 +398,12 @@ async def search_artist(
         status=job.status,
         current_step=job.current_step,
         progress=0,
-        started_at=job.started_at,
+        started_at=job.started_at or job.created_at,
     )
 
 
 @router.post("/artist/{artist_id}/refresh", response_model=JobResponse)
-async def refresh_artist(
+def refresh_artist(
     artist_id: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -426,10 +423,7 @@ async def refresh_artist(
         raise HTTPException(status_code=404, detail="Artiste non trouvé")
     
     # Check for running job
-    running_job = db.query(DiscoveryEnrichmentJob).filter(
-        DiscoveryEnrichmentJob.artist_id == artist_id,
-        DiscoveryEnrichmentJob.status.in_(["QUEUED", "RUNNING"]),
-    ).first()
+    running_job = active_enrichment_job(db, workspace_id, artist_id=artist.id)
     
     if running_job:
         return JobResponse(
@@ -440,7 +434,7 @@ async def refresh_artist(
             status=running_job.status,
             current_step=running_job.current_step,
             progress=running_job.progress_pct,
-            started_at=running_job.started_at,
+            started_at=running_job.started_at or running_job.created_at,
         )
     
     # Create new job
@@ -454,12 +448,7 @@ async def refresh_artist(
         progress_pct=0,
         started_at=datetime.utcnow(),
     )
-    db.add(job)
-    db.commit()
-    db.refresh(job)
-    
-    # Trigger async pipeline
-    run_enrichment_pipeline.delay(str(job.id))
+    dispatch_enrichment_job(db, job)
     
     return JobResponse(
         id=str(job.id),
@@ -469,7 +458,7 @@ async def refresh_artist(
         status=job.status,
         current_step=job.current_step,
         progress=0,
-        started_at=job.started_at,
+        started_at=job.started_at or job.created_at,
     )
 
 
@@ -531,7 +520,8 @@ async def get_job_queue(
         DiscoveryEnrichmentJob.workspace_id == workspace_id,
         or_(
             DiscoveryEnrichmentJob.status.in_(["QUEUED", "RUNNING"]),
-            DiscoveryEnrichmentJob.started_at >= cutoff,
+            func.coalesce(DiscoveryEnrichmentJob.started_at, DiscoveryEnrichmentJob.created_at) >= cutoff,
+            DiscoveryEnrichmentJob.completed_at >= cutoff,
         )
     ).order_by(
         desc(DiscoveryEnrichmentJob.started_at)
@@ -560,7 +550,7 @@ async def get_job_queue(
             progress=job.progress_pct,
             error_code=job.error_code,
             error_message=job.error_message,
-            started_at=job.started_at,
+            started_at=job.started_at or job.created_at,
             completed_at=job.completed_at,
         ))
     
@@ -601,7 +591,7 @@ async def get_job_status(
         progress=job.progress_pct,
         error_code=job.error_code,
         error_message=job.error_message,
-        started_at=job.started_at,
+        started_at=job.started_at or job.created_at,
         completed_at=job.completed_at,
     )
 
@@ -665,11 +655,12 @@ async def get_artist_detail(
                  "contains_deezer_data": bool((snap.raw_payload or {}).get("deezer_fans")),
                  "expires_at": snap.ttl_expires_at} for snap in latest_by_source.values()]
     missing = []
-    has_public_listener_observation = any(
-        (snap.raw_payload or {}).get("monthly_listeners_source") == "spotify_public"
-        and (snap.raw_payload or {}).get("monthly_listeners") is not None
-        for snap in latest_by_source.values())
-    if not metrics or (not metrics.monthly_listeners and not has_public_listener_observation) or estimated_listeners:
+    spotify_snapshot = latest_by_source.get("SPOTIFY")
+    listeners = monthly_listener_count(
+        metrics.monthly_listeners if metrics else None,
+        (spotify_snapshot.raw_payload or {}) if spotify_snapshot else {},
+    ) if not estimated_listeners else None
+    if listeners is None:
         missing.append("monthly_listeners")
     if not metrics or not metrics.spotify_followers:
         missing.append("spotify_followers")
@@ -700,7 +691,7 @@ async def get_artist_detail(
         score=metrics.score if metrics else 0,
         timing_bucket=metrics.timing_bucket if metrics else None,
         recommendation=metrics.recommendation if metrics else None,
-        monthly_listeners=metrics.monthly_listeners if metrics and not estimated_listeners else None,
+        monthly_listeners=listeners,
         followers=metrics.spotify_followers or None if metrics else None,
         velocity=metrics.velocity if metrics else None,
         acceleration=metrics.acceleration if metrics else None,
@@ -814,6 +805,7 @@ async def list_all_artists(
         DiscoveryArtist.canonical_name
     ).offset(offset).limit(limit).all()
     
+    spotify_payloads = latest_spotify_payloads(db, [artist.id for artist in results])
     artists = []
     stale_threshold = datetime.utcnow() - timedelta(hours=24)
     
@@ -832,7 +824,9 @@ async def list_all_artists(
             timing_bucket=metrics.timing_bucket if metrics else None,
             score=metrics.score if metrics else 0,
             recommendation=metrics.recommendation if metrics else None,
-            monthly_listeners=metrics.monthly_listeners if metrics else None,
+            monthly_listeners=monthly_listener_count(
+                metrics.monthly_listeners if metrics else None, spotify_payloads.get(artist.id, {}),
+            ),
             velocity=metrics.velocity if metrics else None,
             data_quality=metrics.data_quality if metrics else None,
             last_enriched_at=artist.last_enriched_at,

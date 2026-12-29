@@ -11,6 +11,7 @@ from typing import Dict, Any, Optional, List, Tuple
 from uuid import UUID
 
 from celery import shared_task
+from celery.exceptions import Reject
 from sqlalchemy.orm import Session
 
 from app.workers.celery_app import celery_app
@@ -30,7 +31,9 @@ from app.enrichment.config import EnrichmentConfig
 from app.enrichment.providers.viberate import ViberateProvider
 from app.enrichment.providers.spotify import SpotifyProvider
 from app.core.config import settings
+from app.services.discovery_metrics import monthly_listener_count
 from app.db.models.discovery import DiscoveryCandidate
+from app.db.models.workspace import Workspace
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +138,53 @@ def _resolve_spotify_id_by_name(name: str) -> Optional[Dict[str, Any]]:
     return result
 
 
+class DiscoveryQueueUnavailable(RuntimeError):
+    """The broker did not acknowledge a Discovery job."""
+
+
+QUEUE_UNAVAILABLE_MESSAGE = "La file Discovery est indisponible. Réessayez dans quelques instants."
+
+
+def dispatch_enrichment_job(db: Session, job: DiscoveryEnrichmentJob) -> None:
+    """Persist the job before publishing and serialize publication with worker pickup."""
+    db.add(job)
+    db.commit()
+    db.refresh(job, with_for_update=True)
+    try:
+        task = run_enrichment_pipeline.delay(str(job.id))
+    except Exception as error:
+        job.mark_failed("QUEUE_UNAVAILABLE", QUEUE_UNAVAILABLE_MESSAGE)
+        db.commit()
+        logger.warning("Discovery job %s could not be published (%s)", job.id, type(error).__name__)
+        raise DiscoveryQueueUnavailable(QUEUE_UNAVAILABLE_MESSAGE) from None
+    job.celery_task_id = task.id
+    db.commit()
+
+
+def active_enrichment_job(db: Session, workspace_id: int, **match):
+    """Retire unpublished legacy jobs when that same lookup is requested again."""
+    # Keep concurrent submissions for a workspace from both creating the same job.
+    db.query(Workspace.id).filter_by(id=workspace_id).with_for_update().scalar()
+    jobs = db.query(DiscoveryEnrichmentJob).filter_by(workspace_id=workspace_id, **match)
+    # Old producers registered the task ID only when execution started. Allow
+    # time for those messages before making an apparently orphaned job retryable.
+    cutoff = datetime.utcnow() - timedelta(minutes=15)
+    retired = jobs.filter(
+        DiscoveryEnrichmentJob.status == "QUEUED",
+        DiscoveryEnrichmentJob.celery_task_id.is_(None),
+        DiscoveryEnrichmentJob.updated_at < cutoff,
+    ).update({
+        DiscoveryEnrichmentJob.status: "FAILED",
+        DiscoveryEnrichmentJob.error_code: "QUEUE_NOT_STARTED",
+        DiscoveryEnrichmentJob.error_message: "L’analyse n’a pas démarré. Relancez la recherche.",
+        DiscoveryEnrichmentJob.completed_at: datetime.utcnow(),
+    }, synchronize_session="fetch")
+    active = jobs.filter(DiscoveryEnrichmentJob.status.in_(["QUEUED", "RUNNING"])).first()
+    if retired and active:
+        db.commit()
+    return active
+
+
 # ============================================================================
 # MAIN PIPELINE TASK
 # ============================================================================
@@ -155,13 +205,13 @@ def run_enrichment_pipeline(self, job_id: str) -> Dict[str, Any]:
     try:
         job = db.query(DiscoveryEnrichmentJob).filter(
             DiscoveryEnrichmentJob.id == job_id
-        ).first()
+        ).with_for_update().first()
         
         if not job:
             logger.error(f"Job {job_id} not found")
             return {"status": "ERROR", "message": "Job not found"}
         
-        if job.status in {"DONE", "PARTIAL"}:
+        if job.status in {"DONE", "PARTIAL", "FAILED"}:
             return {"status": job.status, "artist_id": str(job.artist_id), "job_id": job_id}
 
         # Update job with celery task id
@@ -246,7 +296,12 @@ def run_enrichment_pipeline(self, job_id: str) -> Dict[str, Any]:
                 job.error_code = error_code
                 job.error_message = error_message
                 db.commit()
-                raise self.retry(exc=e, countdown=min(300, 30 * 2 ** self.request.retries))
+                try:
+                    raise self.retry(exc=e, countdown=min(300, 30 * 2 ** self.request.retries))
+                except Reject:
+                    job.mark_failed("QUEUE_UNAVAILABLE", QUEUE_UNAVAILABLE_MESSAGE)
+                    db.commit()
+                    raise
             job.mark_failed(error_code, error_message)
             db.commit()
             raise
@@ -693,14 +748,14 @@ def step_compute(db: Session, job: DiscoveryEnrichmentJob, viberate_ok: bool, sp
     spot_data = (spotify_snapshot.raw_payload if spotify_snapshot else None) or {}
     
     # Calculate metrics — merge Viberate + Spotify/Deezer data
-    # Monthly listeners: prefer Spotify scraped (exact), then Viberate, then estimated
-    monthly_listeners = spot_data.get("monthly_listeners", 0) or 0
-    if not monthly_listeners:
-        raw_ml = vib_data.get("monthly_listeners", 0)
-        if isinstance(raw_ml, dict):
-            monthly_listeners = raw_ml.get("value", 0) or 0
-        else:
-            monthly_listeners = raw_ml or 0
+    raw_ml = vib_data.get("monthly_listeners")
+    viberate_listeners = raw_ml.get("value") if isinstance(raw_ml, dict) else raw_ml
+    spotify_listeners = spot_data.get("monthly_listeners") if not spot_data.get("monthly_listeners_estimated") else None
+    listeners = monthly_listener_count(spotify_listeners, spot_data)
+    if listeners is None:
+        listeners = monthly_listener_count(viberate_listeners, {})
+    # Scoring still uses a numeric fallback. Persist the actual observation.
+    monthly_listeners = listeners or 0
     
     # Followers: prefer Spotify/Deezer data
     spotify_followers = spot_data.get("followers_total", 0) or 0
@@ -763,7 +818,7 @@ def step_compute(db: Session, job: DiscoveryEnrichmentJob, viberate_ok: bool, sp
             "spotify": spotify_snapshot.fetched_at.isoformat() if spotify_snapshot else None,
         },
         algo_version="v3.0",
-        monthly_listeners=monthly_listeners,
+        monthly_listeners=listeners,
         spotify_followers=spotify_followers,
         instagram_followers=instagram_followers,
         tiktok_followers=tiktok_followers,
@@ -795,7 +850,7 @@ def step_compute(db: Session, job: DiscoveryEnrichmentJob, viberate_ok: bool, sp
         artist_name_normalized=SnapModel.normalize_name(artist.canonical_name),
         workspace_id=artist.workspace_id,
         snapshot_date=datetime.utcnow(),
-        spotify_monthly_listeners=monthly_listeners or None,
+        spotify_monthly_listeners=listeners,
         spotify_followers=spotify_followers or None,
         tiktok_followers=tiktok_followers,
         youtube_subscribers=youtube_subscribers,
@@ -1290,12 +1345,7 @@ def refresh_artist(artist_id: str, workspace_id: int, requested_by: int = None) 
             artist_id=artist.id,
             status="QUEUED",
         )
-        db.add(job)
-        db.commit()
-        db.refresh(job)
-        
-        # Queue the pipeline
-        run_enrichment_pipeline.delay(str(job.id))
+        dispatch_enrichment_job(db, job)
         
         return {
             "status": "JOB_CREATED",

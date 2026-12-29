@@ -70,7 +70,7 @@ interface ArtistDetail {
   score: number;
   timing_bucket?: string;
   recommendation?: string;
-  monthly_listeners?: number;
+  monthly_listeners?: number | null;
   followers?: number;
   velocity?: number;
   acceleration?: number;
@@ -563,9 +563,9 @@ export default function DiscoveryArtistDetailPage() {
                   ================================================================ */}
               {(() => {
                 const metrics = [
-                  artist.monthly_listeners != null && {
+                  {
                     icon: <Users className="h-5 w-5 text-blue-500" />,
-                    value: formatNumber(artist.monthly_listeners),
+                    value: artist.monthly_listeners == null ? "Indisponible" : formatNumber(artist.monthly_listeners),
                     label: "Auditeurs / mois",
                   },
                   artist.followers != null && {
@@ -598,17 +598,6 @@ export default function DiscoveryArtistDetailPage() {
                     label: "Vélocité",
                   },
                 ].filter(Boolean) as { icon: React.ReactNode; value: React.ReactNode; label: string }[];
-
-                if (metrics.length === 0) {
-                  return (
-                    <Card>
-                      <CardContent className="p-6 text-center text-muted-foreground">
-                        <AlertCircle className="h-5 w-5 mx-auto mb-2" />
-                        <p className="text-sm">Données limitées — cliquez sur &quot;Enrichir&quot; pour obtenir les métriques.</p>
-                      </CardContent>
-                    </Card>
-                  );
-                }
 
                 return (
                   <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">

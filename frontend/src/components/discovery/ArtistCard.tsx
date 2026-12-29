@@ -23,7 +23,7 @@ export interface ArtistCardData {
   timing_label?: string;
   score: number;
   recommendation?: string;
-  monthly_listeners?: number;
+  monthly_listeners?: number | null;
   followers?: number;
   velocity?: number;
   acceleration?: number;
@@ -173,7 +173,7 @@ export function ArtistCard({
         {/* Metrics */}
         <div className="grid grid-cols-3 gap-2 mb-3 text-sm">
           <div className="bg-gray-50 dark:bg-gray-800 rounded p-2 text-center">
-            <div className="font-semibold">{formatNumber(artist.monthly_listeners)}</div>
+            <div className="font-semibold">{artist.monthly_listeners == null ? "Indisponible" : formatNumber(artist.monthly_listeners)}</div>
             <div className="text-xs text-muted-foreground">Auditeurs</div>
           </div>
           <div className="bg-gray-50 dark:bg-gray-800 rounded p-2 text-center">

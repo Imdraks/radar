@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { isAxiosError } from "axios";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Rocket,
@@ -338,15 +339,18 @@ function DiscoveryV3Page() {
       // Refetch queue to show new job
       queryClient.invalidateQueries({ queryKey: ["discovery-queue"] });
     },
-    onError: (error: any) => {
-      const detail = error?.response?.data?.detail;
-      if (detail?.code === "ALREADY_EXISTS") {
+    onError: (error) => {
+      queryClient.invalidateQueries({ queryKey: ["discovery-queue"] });
+      const detail = isAxiosError<{ detail?: string | { code: string; message: string } }>(error)
+        ? error.response?.data?.detail
+        : undefined;
+      if (typeof detail === "object" && detail?.code === "ALREADY_EXISTS") {
         toast.error("Artiste existant", {
           description: detail.message,
         });
       } else {
         toast.error("Erreur", {
-          description: error?.response?.data?.detail || "Une erreur est survenue lors de la recherche",
+          description: typeof detail === "string" ? detail : "Une erreur est survenue lors de la recherche",
         });
       }
     },
@@ -358,6 +362,11 @@ function DiscoveryV3Page() {
       toast.success("Rafraîchissement lancé", {
         description: `Job #${data.id} créé`,
       });
+      queryClient.invalidateQueries({ queryKey: ["discovery-queue"] });
+    },
+    onError: (error) => {
+      const detail = isAxiosError(error) ? error.response?.data?.detail : undefined;
+      toast.error(typeof detail === "string" ? detail : "Impossible de relancer l’analyse.");
       queryClient.invalidateQueries({ queryKey: ["discovery-queue"] });
     },
   });

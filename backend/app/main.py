@@ -121,6 +121,7 @@ from app.api.assets import router as unified_assets_router
 # DISCOVERY V3 - Artist discovery and comparison
 # ============================================================================
 from app.api.discovery import router as discovery_router
+from app.workers.discovery_pipeline import DiscoveryQueueUnavailable
 from app.api.comparison import router as comparison_router
 
 # ============================================================================
@@ -251,6 +252,11 @@ app.add_middleware(
     expose_headers=["X-Process-Time", "X-Request-ID"],
     max_age=600,  # Cache preflight for 10 minutes
 )
+
+
+@app.exception_handler(DiscoveryQueueUnavailable)
+async def discovery_queue_unavailable(request: Request, exc: DiscoveryQueueUnavailable):
+    return JSONResponse(status_code=503, content={"detail": str(exc)}, headers={"Retry-After": "5"})
 
 
 # Exception handler - Don't expose internal errors in production
