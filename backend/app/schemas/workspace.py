@@ -3,7 +3,7 @@ Pydantic Schemas for Workspace
 """
 from datetime import datetime
 from typing import Optional, List
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 from enum import Enum
 
 
@@ -153,7 +153,7 @@ class WorkspaceMemberUpdate(BaseModel):
 
 class WorkspaceInviteCreate(BaseModel):
     """Add an authorized email to workspace"""
-    email: str = Field(..., description="Email to authorize")
+    email: EmailStr = Field(..., description="Email to authorize")
     role: WorkspaceRole = WorkspaceRole.MEMBER
 
 

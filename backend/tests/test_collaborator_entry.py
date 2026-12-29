@@ -77,6 +77,51 @@ def test_account_workspace_data_capability_follows_workspace_membership(
     assert capabilities(3) == {own.id: False, other.id: False}
 
 
+def test_workspace_admin_can_revoke_pending_invites_before_login(
+    client, headers, actors, db_session, monkeypatch
+):
+    from app.core.security import get_password_hash
+    from app.db.models.user import User, Role
+    from app.services.email_service import email_service
+
+    monkeypatch.setattr(email_service, "api_key", "")
+    workspace = actors[1][0]
+    password = "Invitation-Fixture-58!"
+    cancelled, accepted = (
+        User(email=email, full_name=name, role=Role.PM, is_active=True,
+             is_whitelisted=True, hashed_password=get_password_hash(password))
+        for email, name in (
+            ("cancelled-invite@example.com", "Cancelled invitation fixture"),
+            ("accepted-invite@example.com", "Accepted invitation fixture"),
+        )
+    )
+    db_session.add_all([cancelled, accepted])
+    db_session.commit()
+    path = f"/api/v1/workspaces/{workspace.id}/invites"
+    owner_headers = headers(0)
+
+    first = client.post(path, headers=owner_headers, json={"email": cancelled.email, "role": "viewer"})
+    assert first.status_code == 201, first.text
+    listing = client.get(path, headers=owner_headers)
+    assert listing.headers["cache-control"] == "no-store"
+    assert listing.json()["items"][0]["email"] == cancelled.email
+    assert client.get(path, headers=headers(3)).status_code == 403
+    assert client.delete(f"{path}/{first.json()['id']}", headers=owner_headers).status_code == 204
+    assert client.get(path, headers=owner_headers).json()["items"] == []
+
+    second = client.post(path, headers=owner_headers, json={"email": accepted.email, "role": "viewer"})
+    assert second.status_code == 201, second.text
+    for user in (cancelled, accepted):
+        response = client.post("/api/v1/auth/login", json={"email": user.email, "password": password})
+        assert response.status_code == 200, response.text
+
+    assert db_session.query(WorkspaceMember).filter_by(workspace_id=workspace.id, user_id=cancelled.id).count() == 0
+    member = db_session.query(WorkspaceMember).filter_by(workspace_id=workspace.id, user_id=accepted.id).one()
+    assert member.role == WorkspaceRole.VIEWER
+    assert client.delete(f"{path}/{second.json()['id']}", headers=owner_headers).status_code == 409
+    assert client.get(path, headers=owner_headers).json()["items"][0]["claimed"] is True
+
+
 def test_global_user_management_is_platform_only_and_reactivation_never_revives_sessions(
     client, headers, actors, db_session
 ):
