@@ -105,8 +105,13 @@ export function FeedFiltersBar({
             <ChevronDown className="h-4 w-4" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-80" align="start">
-          <div className="space-y-4">
+        <PopoverContent
+          align="start"
+          collisionPadding={8}
+          aria-label="Filtres Discovery"
+          className="flex max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[var(--radix-popover-content-available-width)] flex-col p-0"
+        >
+          <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-4">
             {/* Timing filters */}
             <div>
               <Label className="text-sm font-medium">Timing (fenêtre de signature)</Label>
@@ -191,8 +196,9 @@ export function FeedFiltersBar({
                 ))}
               </div>
             </div>
+          </div>
 
-            {/* Reset button */}
+          <div className="shrink-0 border-t p-2">
             <Button
               variant="ghost"
               size="sm"
