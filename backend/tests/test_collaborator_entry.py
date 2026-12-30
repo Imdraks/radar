@@ -1,6 +1,7 @@
 """Collaborator selection is an entry preference, never a workspace permission."""
 
-from app.db.models.workspace import WorkspaceMember, WorkspaceRole
+import pytest
+from app.db.models.workspace import WorkspaceInvite, WorkspaceMember, WorkspaceRole
 
 
 def test_only_platform_admin_can_set_collaborator_mode(
@@ -120,6 +121,87 @@ def test_workspace_admin_can_revoke_pending_invites_before_login(
     assert member.role == WorkspaceRole.VIEWER
     assert client.delete(f"{path}/{second.json()['id']}", headers=owner_headers).status_code == 409
     assert client.get(path, headers=owner_headers).json()["items"][0]["claimed"] is True
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_unavailable_workspace_invitation_does_not_block_active_membership(
+    client, headers, actors, db_session, monkeypatch, removed
+):
+    from app.core.config import settings
+    from app.core.security import get_password_hash
+    from app.db.models.user import User, Role
+    from app.services.email_service import email_service
+    from app.services.email_whitelist import get_pending_invites, is_email_allowed
+
+    monkeypatch.setattr(email_service, "api_key", "")
+    monkeypatch.setattr(settings, "require_workspace_invite", True)
+    monkeypatch.setattr(settings, "allowed_emails", "")
+    monkeypatch.setattr(settings, "allowed_email_domains", "")
+    unavailable, active = actors[1]
+    password = "Invitation-Fixture-58!"
+    colleague = User(
+        email="invited-colleague@example.com",
+        full_name="Invited colleague fixture",
+        role=Role.PM,
+        is_active=True,
+        is_whitelisted=True,
+        hashed_password=get_password_hash(password),
+    )
+    db_session.add(colleague)
+    db_session.commit()
+    user_id = colleague.id
+    unavailable_id, active_id = unavailable.id, active.id
+    address = {"email": colleague.email, "role": "viewer"}
+    api_admin = headers(2)
+    invite = client.post(
+        f"/api/v1/workspaces/{unavailable_id}/invites", headers=headers(0), json=address
+    )
+    assert invite.status_code == 201
+    suspension_path = f"/api/v1/admin/clients/{unavailable_id}/suspension"
+    response = client.post(
+        suspension_path, headers=api_admin, json={"suspended": True, "reason": "TEST workspace unavailable"}
+    )
+    assert response.status_code == 200
+    if removed:
+        response = client.request(
+            "DELETE", f"/api/v1/admin/clients/{unavailable_id}", headers=api_admin,
+            json={"confirm_name": unavailable.name, "reason": "TEST workspace removed", "acknowledged": True},
+        )
+        assert response.status_code == 204
+    allowance = is_email_allowed(db_session, colleague.email)
+    pending = get_pending_invites(db_session, colleague.email)
+
+    response = client.post(
+        f"/api/v1/workspaces/{active_id}/invites", headers=headers(1), json=address
+    )
+    assert response.status_code == 201
+    credentials = {"email": colleague.email, "password": password}
+    login = client.post("/api/v1/auth/login", json=credentials)
+    assert login.status_code == 200
+    assert allowance == (False, "not_allowed")
+    assert pending == []
+    assert get_pending_invites(db_session, colleague.email) == []
+    scope = client.get(
+        "/api/v1/auth/account/workspaces",
+        headers={"Authorization": "Bearer " + login.json()["access_token"]},
+    )
+    assert scope.status_code == 200
+    assert [row["id"] for row in scope.json()] == [active_id]
+    memberships = db_session.query(WorkspaceMember).filter_by(user_id=user_id).all()
+    assert [(row.workspace_id, row.role) for row in memberships] == [(active_id, WorkspaceRole.VIEWER)]
+    invitation_id = invite.json()["id"]
+    assert not db_session.get(WorkspaceInvite, invitation_id).claimed
+
+    if not removed:
+        response = client.post(
+            suspension_path, headers=api_admin, json={"suspended": False, "reason": "TEST workspace active again"}
+        )
+        assert response.status_code == 200
+        assert client.post("/api/v1/auth/login", json=credentials).status_code == 200
+        assert db_session.query(WorkspaceInvite.claimed).filter_by(id=invitation_id).scalar() is True
+        assert db_session.query(WorkspaceMember).filter_by(
+            workspace_id=unavailable_id, user_id=user_id, role=WorkspaceRole.VIEWER
+        ).count() == 1
 
 
 def test_global_user_management_is_platform_only_and_reactivation_never_revives_sessions(
