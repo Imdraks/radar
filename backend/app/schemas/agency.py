@@ -312,6 +312,20 @@ class ProjectListResponse(BaseModel):
         from_attributes = True
 
 
+class ProjectDirectoryQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    search: str = Field(default="", max_length=255)
+    status: Optional[ProjectStatus] = None
+    skip: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+class ProjectDirectoryPage(BaseModel):
+    items: List[ProjectListResponse]
+    total: int
+
+
 # ============================================================================
 # DELIVERABLE SCHEMAS
 # ============================================================================

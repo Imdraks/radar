@@ -4,9 +4,9 @@ Agency Cockpit V2 API - Projects, Deliverables, Production
 import logging
 from datetime import datetime, timedelta
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
-from sqlalchemy.orm import Session
-from sqlalchemy import func
+from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks, Response
+from sqlalchemy.orm import Session, contains_eager
+from sqlalchemy import func, or_, select
 
 from app.db.session import get_db
 from app.db.models.agency import (
@@ -14,11 +14,11 @@ from app.db.models.agency import (
     ProjectStatus, DeliverableStatus, ApprovalStatus, DealStatus
 )
 from app.db.models.user import User
-from app.api.deps import get_current_user, require_workspace_member, resolve_workspace_id
+from app.api.deps import get_current_user, get_current_workspace, require_workspace_member, resolve_workspace_id
 from app.db.models.workspace import WorkspaceMember
 from app.schemas.agency import (
     # Project
-    ProjectCreate, ProjectUpdate, ProjectResponse, ProjectListResponse,
+    ProjectCreate, ProjectUpdate, ProjectResponse, ProjectListResponse, ProjectDirectoryQuery, ProjectDirectoryPage,
     ProjectStatus as ProjectStatusEnum,
     # Deliverable
     DeliverableCreate, DeliverableUpdate, DeliverableResponse,
@@ -39,6 +39,7 @@ from app.core.cache import cache_get
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/agency", tags=["agency-projects"])
+project_directory_router = APIRouter(prefix="/agency", tags=["agency-projects"])
 
 
 def get_ws_id(current_user: User, db: Session, workspace_id: Optional[int] = None) -> int:
@@ -73,20 +74,58 @@ async def list_projects(
     if client_id:
         query = query.filter(Project.client_id == client_id)
     
-    projects = query.offset(skip).limit(limit).all()
+    projects = query.options(contains_eager(Project.client)).order_by(Project.id).offset(skip).limit(limit).all()
+    return project_list_items(db, projects)
+
+
+@project_directory_router.post("/projects/search", response_model=ProjectDirectoryPage)
+def search_project_directory(
+    payload: ProjectDirectoryQuery,
+    response: Response,
+    workspace=Depends(get_current_workspace),
+    db: Session = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "no-store"
+    query = db.query(Project).join(Client).filter(Client.workspace_id == workspace.id)
+    if payload.status:
+        query = query.filter(Project.status == ProjectStatus(payload.status.value))
+    if payload.search:
+        query = query.filter(or_(
+            Project.name.icontains(payload.search, autoescape=True),
+            Client.name.icontains(payload.search, autoescape=True),
+        ))
+    total = query.count()
+    projects = (
+        query.options(contains_eager(Project.client))
+        .order_by(Project.id.desc())
+        .offset(payload.skip).limit(payload.limit).all()
+    )
+    return ProjectDirectoryPage(items=project_list_items(db, projects), total=total)
+
+
+def project_list_items(db: Session, projects: List[Project]) -> List[ProjectListResponse]:
+    if not projects:
+        return []
+
+    counts = {
+        project_id: (total, approved)
+        for project_id, total, approved in db.execute(
+            select(
+                Deliverable.project_id,
+                func.count(Deliverable.id),
+                func.count(Deliverable.id).filter(
+                    Deliverable.status.in_([DeliverableStatus.APPROVED, DeliverableStatus.DELIVERED])
+                ),
+            )
+            .where(Deliverable.project_id.in_([project.id for project in projects]))
+            .group_by(Deliverable.project_id)
+        )
+    }
     now = datetime.utcnow()
     
     result = []
     for project in projects:
-        # Count deliverables
-        total_deliverables = db.query(func.count(Deliverable.id)).filter(
-            Deliverable.project_id == project.id
-        ).scalar() or 0
-        
-        approved_deliverables = db.query(func.count(Deliverable.id)).filter(
-            Deliverable.project_id == project.id,
-            Deliverable.status.in_([DeliverableStatus.APPROVED, DeliverableStatus.DELIVERED])
-        ).scalar() or 0
+        total_deliverables, approved_deliverables = counts.get(project.id, (0, 0))
         
         progress = int((approved_deliverables / total_deliverables * 100)) if total_deliverables > 0 else 0
         

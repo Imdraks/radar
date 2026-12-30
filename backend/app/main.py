@@ -85,6 +85,7 @@ from app.api.google_calendar import router as google_calendar_router, callback_r
 from app.api.agency import router as agency_router
 from app.api.agency import client_directory_router
 from app.api.agency_projects import router as agency_projects_router
+from app.api.agency_projects import project_directory_router
 from app.api.agency_tasks import router as agency_tasks_router
 from app.api.project_detail import router as project_detail_router
 
@@ -351,6 +352,7 @@ app.include_router(favorites_router, dependencies=[Depends(require_workspace_wri
 app.include_router(agency_router, dependencies=[Depends(get_current_workspace), Depends(require_workspace_write)], prefix="/api/v1", tags=["Agency Cockpit"])
 app.include_router(client_directory_router, prefix="/api/v1", tags=["Agency Cockpit"])
 app.include_router(agency_projects_router, dependencies=[Depends(get_current_workspace), Depends(require_feature(Feature.PROJECTS)), Depends(require_workspace_write)], prefix="/api/v1", tags=["Agency Projects"])
+app.include_router(project_directory_router, dependencies=[Depends(require_feature(Feature.PROJECTS))], prefix="/api/v1", tags=["Agency Projects"])
 app.include_router(agency_tasks_router, dependencies=[Depends(get_current_workspace), Depends(require_feature(Feature.PROJECTS)), Depends(require_workspace_write)], prefix="/api/v1", tags=["Agency Tasks & Assets"])
 app.include_router(project_detail_router, dependencies=[Depends(get_current_workspace), Depends(require_feature(Feature.PROJECTS)), Depends(require_workspace_write)], prefix="/api/v1", tags=["Project Detail Page"])
 

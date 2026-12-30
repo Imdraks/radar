@@ -160,6 +160,15 @@ async def main():
                         "tasks_doing": 0,
                         "tasks_done": 0,
                     }
+                elif path in {"/api/v1/agency/projects/search", "/api/v1/agency/projects/12"}:
+                    project = {
+                        "id": 12, "name": "TEST Production", "client_id": 5,
+                        "client_name": "TEST Client", "status": "active",
+                        "is_urgent": False, "progress_percent": 0,
+                        "deliverables_count": len(project_deliverables),
+                        "deliverables_approved": 0,
+                    }
+                    data = {"items": [project], "total": 1} if path.endswith("/search") else project
                 elif path == "/api/v1/agency/projects":
                     if route.request.method == "POST":
                         project_writes.append(route.request.post_data_json)
@@ -176,14 +185,23 @@ async def main():
                     else:
                         data = project_deliverables
                 elif path == "/api/v1/agency/production":
+                    selected_project = parse_qs(url.query).get("project_id")
+                    production_items = list(project_deliverables)
+                    if not selected_project:
+                        production_items.append({
+                            "id": 22, "name": "TEST Autre production", "status": "draft",
+                            "project_id": 13, "project_name": "TEST Autre projet",
+                        })
+                    else:
+                        assert selected_project == ["12"]
                     data = {
                         "columns": [{
                             "status": "draft",
                             "label": "Brouillon",
-                            "count": len(project_deliverables),
-                            "items": project_deliverables,
+                            "count": len(production_items),
+                            "items": production_items,
                         }],
-                        "total_items": len(project_deliverables),
+                        "total_items": len(production_items),
                     }
                 elif path == "/api/v1/workbench/projects/12/connections":
                     data = {"event_id": 42, "client_id": None, "client_url": None}
@@ -356,7 +374,13 @@ async def main():
             )
             await expect(actions).to_have_count(0)
 
-            await page.goto(BASE + "/production", wait_until="domcontentloaded")
+            await page.goto(BASE + "/projects", wait_until="domcontentloaded")
+            await page.get_by_role("link", name="Production de TEST Production", exact=True).click()
+            await page.wait_for_url("**/production?project_id=12")
+            await expect(page.get_by_text(name, exact=True)).to_be_visible()
+            await expect(page.get_by_text("TEST Autre production", exact=True)).to_have_count(0)
+            await page.get_by_role("link", name="Voir toute la production", exact=True).click()
+            await expect(page.get_by_text("TEST Autre production", exact=True)).to_be_visible()
             await expect(page.get_by_role("button", name="Nouveau livrable", exact=True)).to_have_count(0)
             await expect(page.get_by_role("button", name="Demander validation", exact=True)).to_have_count(0)
             await expect(page.locator('[draggable="true"]')).to_have_count(0)

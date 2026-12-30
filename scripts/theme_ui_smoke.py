@@ -39,10 +39,11 @@ async def fixture(route):
     elif path.endswith('/agency/clients/search'):
         assert route.request.method == 'POST'
         data = {'items': [], 'has_more': False}
-    elif path.endswith('/agency/projects'):
-        data = [{'id': 1, 'name': 'TEST Theme Project', 'status': 'active', 'client_id': 1,
+    elif path.endswith(('/agency/projects/search', '/agency/projects')):
+        projects = [{'id': 1, 'name': 'TEST Theme Project', 'status': 'active', 'client_id': 1,
                  'client_name': 'TEST client', 'is_urgent': False, 'progress_percent': 0,
                  'deliverables_count': 0, 'deliverables_approved': 0}]
+        data = {'items': projects, 'total': len(projects)} if path.endswith('/search') else projects
     else:
         data = []
     await route.fulfill(status=200, content_type='application/json', body=json.dumps(data))

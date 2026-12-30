@@ -4,6 +4,7 @@ import { workspaceFetch } from "@/lib/workspace-fetch";
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   FolderOpen,
   Plus,
@@ -24,9 +25,10 @@ import {
 import { RadarSpinner } from '@/components/ui/radar-loader';
 import Link from 'next/link';
 import { AppLayoutWithOnboarding, ProtectedRoute } from "@/components/layout";
-import { useWorkspaceWrite } from "@/store/subscriptionStore";
+import { useFeature, useSubscriptionStore, useWorkspaceWrite } from "@/store/subscriptionStore";
 import { ClientPicker } from "@/components/clients/ClientPicker";
 import type { ClientDirectoryEntry } from "@/lib/client-directory";
+import { useDebounce } from "@/lib/performance";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -62,26 +64,30 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bgColor: str
   archived: { label: 'Archivé', color: 'text-gray-600', bgColor: 'bg-gray-50' },
 };
 
+const projectsPerPage = 24;
+
 export default function ProjectsPage() {
+  const workspaceId = useSubscriptionStore(state => state.subscription?.workspace_id);
   return (
     <ProtectedRoute>
       <AppLayoutWithOnboarding>
-        <ProjectsContent />
+        {workspaceId !== undefined && <ProjectsContent key={workspaceId} workspaceId={workspaceId} />}
       </AppLayoutWithOnboarding>
     </ProtectedRoute>
   );
 }
 
-function ProjectsContent() {
+function ProjectsContent({ workspaceId }: { workspaceId: number }) {
   const canWrite = useWorkspaceWrite();
+  const hasClients = useFeature('clients');
+  const queryClient = useQueryClient();
+  const projectsKey = ['project-directory', workspaceId];
   const { addToast } = useToast();
   const router = useRouter();
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [deals, setDeals] = useState<Deal[]>([]);
-  const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [filterStatus, setFilterStatus] = useState<string>('');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
   
   // View/Edit/Delete states
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
@@ -104,37 +110,45 @@ function ProjectsContent() {
     description: '',
   });
 
-  const fetchData = async () => {
-    try {
+  const term = useDebounce(search.trim());
+  const waitingForSearch = term !== search.trim();
+  const directory = useQuery<{ items: Project[]; total: number }>({
+    queryKey: [...projectsKey, filterStatus, term, page],
+    enabled: !waitingForSearch,
+    queryFn: async ({ signal }) => {
       const token = localStorage.getItem('access_token');
-      const params = new URLSearchParams();
-      if (filterStatus) params.append('status', filterStatus);
-      
-      const [projectsRes, dealsRes] = await Promise.all([
-        workspaceFetch(`/api/v1/agency/projects?${params}`, {
-          headers: { 'Authorization': `Bearer ${token}` },
-        }),
-        workspaceFetch('/api/v1/agency/deals?status=won', {
-          headers: { 'Authorization': `Bearer ${token}` },
-        }),
-      ]);
-      
-      if (projectsRes.ok) {
-        setProjects(await projectsRes.json());
-      }
-      if (dealsRes.ok) {
-        setDeals(await dealsRes.json());
-      }
-    } catch (err) {
-      console.error('Failed to fetch projects:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
+      const response = await workspaceFetch(`/api/v1/agency/projects/search?workspace_id=${workspaceId}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ search: term, status: filterStatus || null, skip: page * projectsPerPage, limit: projectsPerPage }),
+        signal,
+      });
+      if (!response.ok) throw new Error('Impossible de charger les projets.');
+      return response.json();
+    },
+  });
+  const { data: deals = [] } = useQuery<Deal[]>({
+    queryKey: ['project-won-deals', workspaceId],
+    enabled: showAddModal && canWrite && hasClients,
+    queryFn: async ({ signal }) => {
+      const response = await workspaceFetch(`/api/v1/agency/deals?status=won&workspace_id=${workspaceId}`, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('access_token')}` },
+        signal,
+      });
+      if (!response.ok) throw new Error('Impossible de charger les dossiers gagnés.');
+      return response.json();
+    },
+  });
+  const projects = waitingForSearch ? [] : directory.data?.items ?? [];
+  const total = waitingForSearch ? undefined : directory.data?.total;
+  const hasMore = total !== undefined && (page + 1) * projectsPerPage < total;
+  const loading = waitingForSearch || directory.isPending;
 
   useEffect(() => {
-    fetchData();
-  }, [filterStatus]);
+    if (!waitingForSearch && page > 0 && directory.data?.items.length === 0) setPage(page - 1);
+  }, [page, directory.data, waitingForSearch]);
+
+  const refreshProjects = () => queryClient.invalidateQueries({ queryKey: projectsKey });
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -161,7 +175,7 @@ function ProjectsContent() {
         addToast({ type: 'success', title: 'Projet créé' });
         setShowAddModal(false);
         setNewProject({ name: '', client: null, deal_id: '', deadline: '', budget: '', description: '' });
-        await fetchData();
+        await refreshProjects();
       } else {
         addToast({ type: 'error', title: 'Le projet n’a pas pu être créé', description: 'Vérifiez les champs et vos droits, puis réessayez.' });
       }
@@ -208,7 +222,7 @@ function ProjectsContent() {
         addToast({ type: 'success', title: 'Projet mis à jour' });
         setShowEditModal(false);
         setSelectedProject(null);
-        await fetchData();
+        await refreshProjects();
       } else {
         addToast({ type: 'error', title: 'Le projet n’a pas pu être enregistré' });
       }
@@ -226,16 +240,11 @@ function ProjectsContent() {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}` },
       });
-      await fetchData();
+      await refreshProjects();
     } catch (err) {
       console.error('Failed to delete project:', err);
     }
   };
-
-  const filteredProjects = projects.filter((p) =>
-    p.name.toLowerCase().includes(search.toLowerCase()) ||
-    (p.client_name && p.client_name.toLowerCase().includes(search.toLowerCase()))
-  );
 
   const formatCurrency = (value: number) => {
     return new Intl.NumberFormat('fr-FR', {
@@ -245,21 +254,13 @@ function ProjectsContent() {
     }).format(value);
   };
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-96">
-        <RadarSpinner className="h-8 w-8 animate-spin text-primary" />
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-7">
       {/* Header */}
       <div className="radar-screen-header radar-screen-intro">
         <div>
           <h1 className="text-[28px] font-semibold tracking-tight text-foreground">Projets</h1>
-          <p className="text-gray-600">{projects.length} projets</p>
+          {total !== undefined && <p className="text-gray-600">{total} {total > 1 ? 'projets' : 'projet'}</p>}
         </div>
         {canWrite && (
           <button
@@ -279,7 +280,9 @@ function ProjectsContent() {
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setSearch(e.target.value); setPage(0); }}
+            maxLength={255}
+            aria-label="Rechercher un projet"
             placeholder="Rechercher un projet..."
             className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
           />
@@ -287,7 +290,8 @@ function ProjectsContent() {
         
         <select
           value={filterStatus}
-          onChange={(e) => setFilterStatus(e.target.value)}
+          onChange={(e) => { setFilterStatus(e.target.value); setPage(0); }}
+          aria-label="Statut du projet"
           className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
         >
           <option value="">Tous les statuts</option>
@@ -299,8 +303,19 @@ function ProjectsContent() {
       </div>
 
       {/* Projects Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {filteredProjects.map((project) => {
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" aria-busy={loading}>
+        {loading && (
+          <div className="col-span-full flex justify-center py-12" role="status" aria-label="Chargement des projets">
+            <RadarSpinner className="h-8 w-8 animate-spin text-primary" />
+          </div>
+        )}
+        {!loading && directory.isError && (
+          <div className="col-span-full flex flex-wrap items-center gap-3 text-sm" role="alert">
+            Impossible de charger les projets.
+            <button type="button" className="underline" onClick={() => void directory.refetch()}>Réessayer</button>
+          </div>
+        )}
+        {projects.map((project) => {
           const statusConfig = STATUS_CONFIG[project.status] || STATUS_CONFIG.active;
           
           return (
@@ -418,22 +433,37 @@ function ProjectsContent() {
                 
                 <Link
                   href={`/production?project_id=${project.id}`}
+                  aria-label={`Production de ${project.name}`}
+                  onClick={event => event.stopPropagation()}
                   className="text-sm text-purple-600 hover:text-purple-700 flex items-center gap-1"
                 >
-                  Voir <ArrowUpRight className="h-3 w-3" />
+                  Production <ArrowUpRight className="h-3 w-3" />
                 </Link>
               </div>
             </div>
           );
         })}
         
-        {filteredProjects.length === 0 && (
+        {!loading && !directory.isError && projects.length === 0 && (
           <div className="col-span-full text-center py-12 text-gray-500">
             <FolderOpen className="h-12 w-12 mx-auto mb-4 text-gray-300" />
             <p>Aucun projet trouvé</p>
           </div>
         )}
       </div>
+      {(page > 0 || hasMore) && !directory.isError && (
+        <nav className="flex flex-wrap items-center justify-between gap-3 text-sm" aria-label="Pagination projets">
+          <button type="button" className="rounded-lg border px-3 py-2 disabled:opacity-50"
+            disabled={page === 0 || loading || directory.isFetching} onClick={() => setPage(page - 1)}>
+            Page précédente
+          </button>
+          <span aria-live="polite">Page {page + 1}</span>
+          <button type="button" className="rounded-lg border px-3 py-2 disabled:opacity-50"
+            disabled={!hasMore || loading || directory.isFetching} onClick={() => setPage(page + 1)}>
+            Page suivante
+          </button>
+        </nav>
+      )}
 
       {/* Add Project Modal */}
       {canWrite && showAddModal && (
