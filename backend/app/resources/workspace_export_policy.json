@@ -289,6 +289,21 @@
       ],
       "excluded_columns": []
     },
+    "billing_signatures": {
+      "direct": true,
+      "columns": [
+        "id",
+        "workspace_id",
+        "quote_id",
+        "invoice_id",
+        "recorded_by",
+        "signer_name",
+        "signed_at",
+        "attestation",
+        "document_sha256"
+      ],
+      "excluded_columns": ["signed_pdf"]
+    },
     "billing_clients": {
       "direct": true,
       "columns": [
@@ -1003,6 +1018,8 @@
         "opportunity_id",
         "source_quote_id",
         "credited_at",
+        "onsite_signature_enabled",
+        "onsite_signed_at",
         "status",
         "issue_date",
         "due_date",
@@ -1358,6 +1375,8 @@
         "client_id",
         "opportunity_id",
         "status",
+        "onsite_signature_enabled",
+        "onsite_signed_at",
         "issue_date",
         "validity_date",
         "title",

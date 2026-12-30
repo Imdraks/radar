@@ -11,6 +11,7 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 from sqlalchemy import and_, or_, select, literal, func, cast, Text, Numeric, union_all
 from fastapi import HTTPException
+from app.core.encrypted_binary import decrypt_binary
 from app.db.base import Base
 from app.db.models.artist_event import ArtistEvent  # Register the real event table.
 
@@ -183,6 +184,8 @@ def archive(db, workspace_id):
             # Preserve financial decimals exactly; no binary float conversion.
             value = cast(col, Text) if isinstance(col.type, Numeric) else col
             columns.extend([literal(key), value])
+        if name == "billing_signatures":
+            columns.extend([literal("_signature_file"), func.encode(table.c.signed_pdf, "hex")])
         payload = func.jsonb_build_object(*columns[:80])
         for start in range(80, len(columns), 80):
             payload = payload.op("||")(
@@ -246,9 +249,17 @@ def archive(db, workspace_id):
     }
     rows, size = 0, 0
     external = []
+    signature_files = {}
     result = db.execute(union_all(*selects).execution_options(stream_results=True))
     try:
         for dataset, payload in result:
+            if dataset == "billing_signatures":
+                encrypted = bytes.fromhex(payload.pop("_signature_file"))
+                filename = f"documents/signature-{payload['id']}.pdf"
+                document = decrypt_binary(encrypted, "billing-signature")
+                size += len(document)
+                signature_files[filename] = document
+                payload["signed_pdf_path"] = filename
             payload = scrub(payload)
             raw = json.dumps(
                 payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False
@@ -314,6 +325,7 @@ def archive(db, workspace_id):
             zip_file.writestr(filename, data)
             manifest["sha256"][filename] = hashlib.sha256(data).hexdigest()
         extra_files = {
+            **signature_files,
             "external-files.json": json.dumps(external, ensure_ascii=False).encode(),
             "README.txt": "Radar — archive de données métier du workspace\nJSON UTF-8 ; décimaux financiers conservés sous forme de chaînes.\nLire manifest.json, contrôler les empreintes et récupérer séparément les fichiers externes.\nNe pas publier cette archive : elle peut contenir des données personnelles et commerciales.\nLa restitution ne supprime aucune donnée et ne transfère aucun droit d’accès.\n".encode(),
         }

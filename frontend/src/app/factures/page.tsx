@@ -113,6 +113,7 @@ export default function InvoicesPage() {
     description: '',
     client_id: '',
     due_days: 30,
+    onsite_signature_enabled: false,
   });
 
   // Payment form
@@ -168,6 +169,11 @@ export default function InvoicesPage() {
       return;
     }
     
+    if (newInvoice.onsite_signature_enabled && !newInvoice.client_id) {
+      toast.error('Choisissez un client pour faire signer le document.');
+      return;
+    }
+
     setCreating(true);
     try {
       const token = localStorage.getItem('access_token');
@@ -184,6 +190,7 @@ export default function InvoicesPage() {
           title: newInvoice.title,
           description: newInvoice.description,
           client_id: newInvoice.client_id ? parseInt(newInvoice.client_id) : null,
+          onsite_signature_enabled: newInvoice.onsite_signature_enabled,
           due_date: dueDate.toISOString().split('T')[0],
         }),
       });
@@ -192,7 +199,7 @@ export default function InvoicesPage() {
         const invoice = await res.json();
         toast.success('Facture créée avec succès');
         setShowCreateDialog(false);
-        setNewInvoice({ title: '', description: '', client_id: '', due_days: 30 });
+        setNewInvoice({ title: '', description: '', client_id: '', due_days: 30, onsite_signature_enabled: false });
         router.push(`/factures/${invoice.id}`);
       } else {
         const error = await res.json();
@@ -586,6 +593,15 @@ export default function InvoicesPage() {
                 onChange={(e) => setNewInvoice({ ...newInvoice, due_days: parseInt(e.target.value) || 30 })}
               />
             </div>
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1 h-4 w-4 shrink-0"
+                checked={newInvoice.onsite_signature_enabled}
+                onChange={event => setNewInvoice({ ...newInvoice, onsite_signature_enabled: event.target.checked })}
+              />
+              <span>Faire signer le client sur place</span>
+            </label>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowCreateDialog(false)}>

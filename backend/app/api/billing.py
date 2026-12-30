@@ -11,6 +11,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from io import BytesIO
+from xml.sax.saxutils import escape
 
 logger = logging.getLogger(__name__)
 from sqlalchemy.orm import Session, joinedload
@@ -149,6 +150,18 @@ def locked_quote(db: Session, quote_id: int, workspace_id: int) -> Quote:
     if quote is None:
         raise HTTPException(404, "Devis non trouvé")
     return quote
+
+
+def require_unsigned_quote(quote: Quote) -> None:
+    if quote.onsite_signed_at:
+        raise HTTPException(409, "Un devis signé est figé. Créez un nouveau devis pour le corriger.")
+
+
+def require_signature_client(db: Session, workspace_id: int, client_id: int | None) -> None:
+    if client_id is None or db.query(BillingClient.id).filter_by(
+        id=client_id, workspace_id=workspace_id
+    ).first() is None:
+        raise HTTPException(422, "Choisissez un client de cet espace pour faire signer le document.")
 
 
 def check_document_revision(document: Quote | Invoice, expected: datetime | None) -> None:
@@ -561,10 +574,13 @@ async def create_quote(
     workspace_id: int = Depends(get_current_workspace_id)
 ):
     """Create a new quote"""
+    if quote_in.onsite_signature_enabled:
+        require_signature_client(db, workspace_id, quote_in.client_id)
     quote = Quote(
         workspace_id=workspace_id,
         reference=generate_quote_reference(db, workspace_id),
         created_by_id=current_user.id,
+        onsite_signature_enabled=quote_in.onsite_signature_enabled,
         title=quote_in.title,
         description=quote_in.description,
         client_id=quote_in.client_id,
@@ -638,6 +654,7 @@ async def update_quote(
 ):
     """Update a quote"""
     quote = locked_quote(db, quote_id, workspace_id)
+    require_unsigned_quote(quote)
     
     if quote.status == QuoteStatus.INVOICED:
         raise HTTPException(status_code=400, detail="Impossible de modifier un devis déjà facturé")
@@ -667,6 +684,7 @@ async def add_quote_item(
 ):
     """Add an item to a quote"""
     quote = locked_quote(db, quote_id, workspace_id)
+    require_unsigned_quote(quote)
     
     if quote.status == QuoteStatus.INVOICED:
         raise HTTPException(status_code=400, detail="Impossible de modifier un devis facturé")
@@ -703,6 +721,7 @@ async def delete_quote_item(
 ):
     """Delete an item from a quote"""
     quote = locked_quote(db, quote_id, workspace_id)
+    require_unsigned_quote(quote)
     if quote.status == QuoteStatus.INVOICED:
         raise HTTPException(400, "Impossible de modifier un devis facturé")
     
@@ -744,6 +763,7 @@ async def update_quote_item(
 ):
     """Update an item in a quote"""
     quote = locked_quote(db, quote_id, workspace_id)
+    require_unsigned_quote(quote)
     
     if quote.status == QuoteStatus.INVOICED:
         raise HTTPException(status_code=400, detail="Impossible de modifier un devis facturé")
@@ -789,6 +809,7 @@ async def delete_quote(
 ):
     """Delete a quote"""
     quote = locked_quote(db, quote_id, workspace_id)
+    require_unsigned_quote(quote)
     
     if quote.status == QuoteStatus.INVOICED:
         raise HTTPException(status_code=400, detail="Impossible de supprimer un devis facturé")
@@ -823,6 +844,7 @@ async def convert_quote_to_invoice(
         client_id=quote.client_id,
         opportunity_id=quote.opportunity_id,
         source_quote_id=quote.id,
+        onsite_signature_enabled=quote.onsite_signature_enabled,
         title=quote.title,
         description=quote.description,
         issue_date=date.today(),
@@ -871,14 +893,6 @@ async def generate_quote_pdf(
     workspace_id: int = Depends(get_current_workspace_id)
 ):
     """Generate professional PDF for a quote"""
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.lib.units import mm, cm
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, HRFlowable
-    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
-    from reportlab.pdfgen import canvas
-    
     quote = db.query(Quote).options(
         joinedload(Quote.billing_client),
         joinedload(Quote.items)
@@ -892,19 +906,35 @@ async def generate_quote_pdf(
     
     # Get workspace for emitter info
     workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+
+    return StreamingResponse(
+        BytesIO(render_quote_pdf(quote, workspace)),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={quote.reference}.pdf"},
+    )
+
+
+def render_quote_pdf(quote: Quote, workspace: Workspace, *, invariant: bool = False) -> bytes:
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm, cm
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, HRFlowable
+    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+    from reportlab.pdfgen import canvas
     
     # Calculs
     subtotal = float(quote.subtotal or 0)
     discount_pct = float(quote.discount_percent or 0)
     discount_amt = float(quote.discount_amount or 0)
-    tax_rate = float(quote.tax_rate or 20)
+    tax_rate = float(quote.tax_rate if quote.tax_rate is not None else 20)
     tax_amt = float(quote.tax_amount or 0)
     total = float(quote.total or 0)
     
     buffer = BytesIO()
     doc = SimpleDocTemplate(
         buffer,
-        pagesize=A4,
+        pagesize=A4, invariant=invariant,
         rightMargin=15*mm,
         leftMargin=15*mm,
         topMargin=10*mm,
@@ -980,7 +1010,7 @@ async def generate_quote_pdf(
     company_lines = []
     if workspace:
         if workspace.legal_name:
-            company_lines.append(f"<b>{workspace.legal_name}</b>")
+            company_lines.append(workspace.legal_name)
         if hasattr(workspace, 'owner') and workspace.owner:
             # User model uses full_name, not first_name/last_name
             if workspace.owner.full_name:
@@ -1031,7 +1061,7 @@ async def generate_quote_pdf(
     # ========== DEVIS TITLE + REFERENCE ==========
     title_ref_data = [[
         Paragraph("Devis", section_title_style),
-        Paragraph(f"#{quote.reference}", ref_style)
+        Paragraph(f"#{escape(quote.reference)}", ref_style)
     ]]
     title_ref_table = Table(title_ref_data, colWidths=[90*mm, 85*mm])
     title_ref_table.setStyle(TableStyle([
@@ -1050,9 +1080,9 @@ async def generate_quote_pdf(
         c = quote.billing_client
         # Company name or client name
         if c.company_name:
-            client_lines.append(f"<b>{c.company_name}</b>")
+            client_lines.append(c.company_name)
         elif c.name:
-            client_lines.append(f"<b>{c.name}</b>")
+            client_lines.append(c.name)
         
         # Build contact name from contact fields or fallback to name
         if c.contact_first_name or c.contact_last_name:
@@ -1097,13 +1127,13 @@ async def generate_quote_pdf(
     address_data = [[
         [
             Paragraph("Adresse de facturation", address_title_style),
-            Paragraph("<br/>".join(company_lines) if company_lines else "-", address_detail_style),
+            Paragraph("<br/>".join(escape(line) for line in company_lines) if company_lines else "-", address_detail_style),
         ],
         [
             Paragraph("Devis proposé à", address_title_style),
-            Paragraph(f"A l'attention de {contact_name}", address_style),
-            Paragraph("<br/>".join(client_lines[1:]) if len(client_lines) > 1 else "", address_detail_style),
-            Paragraph("<br/>".join(client_contact_lines), address_detail_style) if client_contact_lines else Paragraph("", address_detail_style),
+            Paragraph(f"A l'attention de {escape(contact_name)}", address_style),
+            Paragraph("<br/>".join(escape(line) for line in client_lines) if client_lines else "", address_detail_style),
+            Paragraph("<br/>".join(escape(line) for line in client_contact_lines), address_detail_style) if client_contact_lines else Paragraph("", address_detail_style),
         ]
     ]]
     
@@ -1115,8 +1145,9 @@ async def generate_quote_pdf(
     elements.append(Spacer(1, 3*mm))
     
     # ========== CUSTOM MESSAGE ==========
+    elements.append(Paragraph(escape(quote.title), address_style))
     if quote.description:
-        elements.append(Paragraph(quote.description, message_style))
+        elements.append(Paragraph(escape(quote.description).replace('\n', '<br/>'), message_style))
         elements.append(Spacer(1, 3*mm))
     
     # ========== DATES ROW ==========
@@ -1127,7 +1158,7 @@ async def generate_quote_pdf(
     dates_data = [[
         [Paragraph("Date de devis", date_label_style), Paragraph(issue_date_str, date_value_style)],
         [Paragraph("Date de livraison", date_label_style), Paragraph("-", date_value_style)],
-        [Paragraph("Conditions de règlement", date_label_style), Paragraph(terms_str, date_value_style)],
+        [Paragraph("Conditions de règlement", date_label_style), Paragraph(escape(terms_str), date_value_style)],
         [Paragraph("Validité de l'offre", date_label_style), Paragraph(validity_date_str, date_value_style)],
     ]]
     dates_table = Table(dates_data, colWidths=[45*mm, 45*mm, 45*mm, 40*mm])
@@ -1146,14 +1177,14 @@ async def generate_quote_pdf(
     items_header = ["N°", "ARTICLE", "QUANTITÉ", "PRIX UNITÉ HT", "TVA", "MONTANT HT", "MONTANT TTC"]
     table_data = [items_header]
     
-    for idx, item in enumerate(sorted(quote.items, key=lambda x: x.position), 1):
+    for idx, item in enumerate(sorted(quote.items, key=lambda x: (x.position, x.id)), 1):
         item_tax = float(item.line_total) * (tax_rate / 100)
         item_ttc = float(item.line_total) + item_tax
         table_data.append([
             str(idx),
             [
-                Paragraph(f"<b>{item.description}</b>", ParagraphStyle('ItemName', fontSize=9, fontName='Helvetica-Bold')),
-                Paragraph(item.description if len(item.description) > 30 else "Description du produit", ParagraphStyle('ItemDesc', fontSize=8, textColor=GRAY_TEXT))
+                Paragraph(f"<b>{escape(item.description)}</b>", ParagraphStyle('ItemName', fontSize=9, fontName='Helvetica-Bold')),
+                Paragraph(escape(item.description) if len(item.description) > 30 else "Description du produit", ParagraphStyle('ItemDesc', fontSize=8, textColor=GRAY_TEXT))
             ],
             f"{int(item.quantity)}\n{item.unit or 'Unité(s)'}",
             f"{float(item.unit_price):,.0f} €".replace(',', ' '),
@@ -1225,25 +1256,26 @@ async def generate_quote_pdf(
     elements.append(Spacer(1, 3*mm))
     
     payment_info = workspace.payment_info if workspace and workspace.payment_info else {}
-    iban = payment_info.get('iban', 'FRXX XXXX XXXX XXXX XXXX')
-    account_name = payment_info.get('account_name', workspace.legal_name if workspace else '-')
+    iban = payment_info.get('iban')
+    account_name = payment_info.get('account_name') or (workspace.legal_name if workspace else None) or '-'
     
-    payment_data = [[
-        Paragraph("<b>Paiement souhaité par virement bancaire</b>", ParagraphStyle('PayTitle', fontSize=9, fontName='Helvetica-Bold')),
-    ], [
-        Paragraph(f"Nom associé au compte: <b>{account_name}</b><br/>IBAN: <b>{iban}</b>", ParagraphStyle('PayDetails', fontSize=8, textColor=GRAY_TEXT)),
-    ]]
-    
-    payment_table = Table(payment_data, colWidths=[175*mm])
-    payment_table.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, -1), LIGHT_BG),
-        ('TOPPADDING', (0, 0), (-1, -1), 3*mm),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 3*mm),
-        ('LEFTPADDING', (0, 0), (-1, -1), 4*mm),
-    ]))
-    elements.append(payment_table)
-    elements.append(Spacer(1, 3*mm))
-    
+    if iban:
+        payment_data = [[
+            Paragraph("<b>Paiement souhaité par virement bancaire</b>", ParagraphStyle('PayTitle', fontSize=9, fontName='Helvetica-Bold')),
+        ], [
+            Paragraph(f"Nom associé au compte: <b>{escape(account_name)}</b><br/>IBAN: <b>{escape(iban)}</b>", ParagraphStyle('PayDetails', fontSize=8, textColor=GRAY_TEXT)),
+        ]]
+
+        payment_table = Table(payment_data, colWidths=[175*mm])
+        payment_table.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, -1), LIGHT_BG),
+            ('TOPPADDING', (0, 0), (-1, -1), 3*mm),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 3*mm),
+            ('LEFTPADDING', (0, 0), (-1, -1), 4*mm),
+        ]))
+        elements.append(payment_table)
+        elements.append(Spacer(1, 3*mm))
+
     # ========== CLIENT BANKING INFO (if available) ==========
     if quote.billing_client and quote.billing_client.iban_encrypted:
         client_iban_masked = mask_iban(decrypt_iban(quote.billing_client.iban_encrypted))
@@ -1252,9 +1284,9 @@ async def generate_quote_pdf(
         
         client_bank_info = f"IBAN Client: <b>{client_iban_masked}</b>"
         if client_bic:
-            client_bank_info += f"  |  BIC: <b>{client_bic}</b>"
+            client_bank_info += f"  |  BIC: <b>{escape(client_bic)}</b>"
         if client_bank_name:
-            client_bank_info += f"  |  Banque: <b>{client_bank_name}</b>"
+            client_bank_info += f"  |  Banque: <b>{escape(client_bank_name)}</b>"
         
         client_bank_data = [[
             Paragraph("<b>Coordonnées bancaires du client</b>", ParagraphStyle('ClientBankTitle', fontSize=9, fontName='Helvetica-Bold')),
@@ -1275,7 +1307,7 @@ async def generate_quote_pdf(
     
     # ========== NOTES ==========
     if quote.notes:
-        elements.append(Paragraph(quote.notes, message_style))
+        elements.append(Paragraph(escape(quote.notes).replace('\n', '<br/>'), message_style))
         elements.append(Spacer(1, 2*mm))
     
     # ========== LEGAL FOOTER ==========
@@ -1306,7 +1338,7 @@ async def generate_quote_pdf(
             reg_parts.append(f"SIRET: {workspace.siret}")
         if workspace.vat_number and not workspace.tva_franchise:
             reg_parts.append(f"TVA: {workspace.vat_number}")
-    elements.append(Paragraph("  •  ".join(reg_parts) if reg_parts else "", footer_style))
+    elements.append(Paragraph("  •  ".join(escape(line) for line in reg_parts) if reg_parts else "", footer_style))
     elements.append(Spacer(1, 4*mm))
 
     # ========== SIGNATURE ==========
@@ -1319,18 +1351,8 @@ async def generate_quote_pdf(
     sig_table.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'), ('BOX', (0, 0), (0, 0), 0.5, BORDER_COLOR)]))
     elements.append(sig_table)
     
-    # Build PDF
     doc.build(elements)
-    pdf_bytes = buffer.getvalue()
-    buffer.seek(0)
-    
-    filename = f"{quote.reference}.pdf"
-    
-    return StreamingResponse(
-        buffer,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
-    )
+    return buffer.getvalue()
 
 
 @router.post("/quotes/{quote_id}/pdf/drive")
@@ -1658,10 +1680,13 @@ async def create_invoice(
     workspace_id: int = Depends(get_current_workspace_id)
 ):
     """Create a new invoice"""
+    if invoice_in.onsite_signature_enabled:
+        require_signature_client(db, workspace_id, invoice_in.client_id)
     invoice = Invoice(
         workspace_id=workspace_id,
         reference=f"BROUILLON-{uuid.uuid4().hex}",
         created_by_id=current_user.id,
+        onsite_signature_enabled=invoice_in.onsite_signature_enabled,
         legal_details=invoice_in.legal_details.model_dump(mode="json") if invoice_in.legal_details else None,
         title=invoice_in.title,
         description=invoice_in.description,
@@ -1886,13 +1911,6 @@ async def generate_invoice_pdf(
     workspace_id: int = Depends(get_current_workspace_id)
 ):
     """Generate professional PDF for an invoice"""
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.lib.units import mm
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, HRFlowable
-    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
-
     invoice = db.query(Invoice).options(
         joinedload(Invoice.billing_client),
         joinedload(Invoice.items)
@@ -1905,6 +1923,22 @@ async def generate_invoice_pdf(
         raise HTTPException(status_code=404, detail="Facture non trouvée")
 
     workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+
+    return StreamingResponse(
+        BytesIO(render_invoice_pdf(invoice, workspace)),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={invoice.reference}.pdf"},
+    )
+
+
+def render_invoice_pdf(invoice: Invoice, workspace: Workspace, *, invariant: bool = False) -> bytes:
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, HRFlowable
+    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+
     workspace, frozen_client = frozen_parties(invoice, workspace)
 
     # Calculs
@@ -1919,7 +1953,7 @@ async def generate_invoice_pdf(
 
     buffer = BytesIO()
     doc = SimpleDocTemplate(
-        buffer, pagesize=A4,
+        buffer, pagesize=A4, invariant=invariant,
         rightMargin=15*mm, leftMargin=15*mm,
         topMargin=10*mm, bottomMargin=12*mm
     )
@@ -1954,7 +1988,7 @@ async def generate_invoice_pdf(
     company_lines = []
     if workspace:
         if workspace.legal_name:
-            company_lines.append(f"<b>{workspace.legal_name}</b>")
+            company_lines.append(workspace.legal_name)
         if hasattr(workspace, 'owner') and workspace.owner and workspace.owner.full_name:
             company_lines.append(workspace.owner.full_name)
         if workspace.legal_address:
@@ -1996,7 +2030,7 @@ async def generate_invoice_pdf(
     elements.append(Spacer(1, 4*mm))
 
     # ========== FACTURE TITLE + REFERENCE ==========
-    title_data = [[Paragraph("Brouillon de facture" if invoice.status == InvoiceStatus.DRAFT else "Facture", section_title_style), Paragraph(f"#{invoice.reference}", ref_style)]]
+    title_data = [[Paragraph("Brouillon de facture" if invoice.status == InvoiceStatus.DRAFT else "Facture", section_title_style), Paragraph(f"#{escape(invoice.reference)}", ref_style)]]
     title_table = Table(title_data, colWidths=[90*mm, 85*mm])
     title_table.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('ALIGN', (1, 0), (1, 0), 'RIGHT')]))
     elements.append(title_table)
@@ -2009,9 +2043,9 @@ async def generate_invoice_pdf(
     if frozen_client:
         c = frozen_client
         if c.company_name:
-            client_lines.append(f"<b>{c.company_name}</b>")
+            client_lines.append(c.company_name)
         elif c.name:
-            client_lines.append(f"<b>{c.name}</b>")
+            client_lines.append(c.name)
 
         if c.contact_first_name or c.contact_last_name:
             parts = []
@@ -2041,13 +2075,13 @@ async def generate_invoice_pdf(
     address_data = [[
         [
             Paragraph("Adresse de facturation", address_title_style),
-            Paragraph("<br/>".join(company_lines) if company_lines else "-", address_detail_style),
+            Paragraph("<br/>".join(escape(line) for line in company_lines) if company_lines else "-", address_detail_style),
         ],
         [
             Paragraph("Facture adressée à", address_title_style),
-            Paragraph(f"A l'attention de {contact_name}", address_style),
-            Paragraph("<br/>".join(client_lines[1:]) if len(client_lines) > 1 else "", address_detail_style),
-            Paragraph("<br/>".join(client_contact_lines), address_detail_style) if client_contact_lines else Paragraph("", address_detail_style),
+            Paragraph(f"A l'attention de {escape(contact_name)}", address_style),
+            Paragraph("<br/>".join(escape(line) for line in client_lines) if client_lines else "", address_detail_style),
+            Paragraph("<br/>".join(escape(line) for line in client_contact_lines), address_detail_style) if client_contact_lines else Paragraph("", address_detail_style),
         ]
     ]]
     address_table = Table(address_data, colWidths=[90*mm, 85*mm])
@@ -2056,8 +2090,9 @@ async def generate_invoice_pdf(
     elements.append(Spacer(1, 3*mm))
 
     # ========== DESCRIPTION ==========
+    elements.append(Paragraph(escape(invoice.title), address_style))
     if invoice.description:
-        elements.append(Paragraph(invoice.description, message_style))
+        elements.append(Paragraph(escape(invoice.description).replace('\n', '<br/>'), message_style))
         elements.append(Spacer(1, 3*mm))
 
     # ========== DATES ROW ==========
@@ -2068,7 +2103,7 @@ async def generate_invoice_pdf(
     dates_data = [[
         [Paragraph("Date de facture", date_label_style), Paragraph(issue_date_str, date_value_style)],
         [Paragraph("Date d'échéance", date_label_style), Paragraph(due_date_str, date_value_style)],
-        [Paragraph("Conditions de règlement", date_label_style), Paragraph(terms_str, date_value_style)],
+        [Paragraph("Conditions de règlement", date_label_style), Paragraph(escape(terms_str), date_value_style)],
         [Paragraph("Statut", date_label_style), Paragraph(invoice.status.value.upper(), date_value_style)],
     ]]
     dates_table = Table(dates_data, colWidths=[45*mm, 45*mm, 45*mm, 40*mm])
@@ -2086,7 +2121,7 @@ async def generate_invoice_pdf(
     items_header = ["N°", "ARTICLE", "QUANTITÉ", "PRIX UNITÉ HT", "TVA", "MONTANT HT", "MONTANT TTC"]
     table_data = [items_header]
 
-    for idx, item in enumerate(sorted(invoice.items, key=lambda x: x.position), 1):
+    for idx, item in enumerate(sorted(invoice.items, key=lambda x: (x.position, x.id)), 1):
         item_tax = float(item.line_total) * (tax_rate / 100)
         item_ttc = float(item.line_total) + item_tax
         table_data.append([
@@ -2153,13 +2188,13 @@ async def generate_invoice_pdf(
 
     payment_info = workspace.payment_info if workspace and workspace.payment_info else {}
     iban = payment_info.get('iban', '')
-    account_name = payment_info.get('account_name', workspace.legal_name if workspace else '-')
+    account_name = payment_info.get('account_name') or (workspace.legal_name if workspace else None) or '-'
 
     if iban:
         payment_data = [[
             Paragraph("<b>Paiement souhaité par virement bancaire</b>", ParagraphStyle('PayTitle', fontSize=9, fontName='Helvetica-Bold')),
         ], [
-            Paragraph(f"Nom associé au compte: <b>{account_name}</b><br/>IBAN: <b>{iban}</b>", ParagraphStyle('PayDetails', fontSize=8, textColor=GRAY_TEXT)),
+            Paragraph(f"Nom associé au compte: <b>{escape(account_name)}</b><br/>IBAN: <b>{escape(iban)}</b>", ParagraphStyle('PayDetails', fontSize=8, textColor=GRAY_TEXT)),
         ]]
         payment_table = Table(payment_data, colWidths=[175*mm])
         payment_table.setStyle(TableStyle([
@@ -2173,7 +2208,7 @@ async def generate_invoice_pdf(
 
     # ========== NOTES ==========
     if invoice.notes:
-        elements.append(Paragraph(invoice.notes, message_style))
+        elements.append(Paragraph(escape(invoice.notes).replace('\n', '<br/>'), message_style))
         elements.append(Spacer(1, 3*mm))
 
     elements.append(Spacer(1, 3*mm))
@@ -2204,19 +2239,10 @@ async def generate_invoice_pdf(
             reg_parts.append(f"SIRET: {workspace.siret}")
         if workspace.vat_number and not workspace.tva_franchise:
             reg_parts.append(f"TVA: {workspace.vat_number}")
-    elements.append(Paragraph("  •  ".join(reg_parts) if reg_parts else "", footer_style))
+    elements.append(Paragraph("  •  ".join(escape(line) for line in reg_parts) if reg_parts else "", footer_style))
 
-    # Build PDF
     doc.build(elements)
-    pdf_bytes = buffer.getvalue()
-    buffer.seek(0)
-
-    filename = f"{invoice.reference}.pdf"
-    return StreamingResponse(
-        buffer,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
-    )
+    return buffer.getvalue()
 
 
 # ============ Invoice PDF to Drive ============
@@ -2628,6 +2654,7 @@ async def send_quote(
 ):
     """Mark quote as sent"""
     quote = locked_quote(db, quote_id, workspace_id)
+    require_unsigned_quote(quote)
     
     if quote.status not in [QuoteStatus.DRAFT, QuoteStatus.SENT]:
         raise HTTPException(status_code=400, detail="Ce devis ne peut pas être envoyé")
@@ -2651,6 +2678,7 @@ async def accept_quote(
 ):
     """Mark quote as accepted"""
     quote = locked_quote(db, quote_id, workspace_id)
+    require_unsigned_quote(quote)
     
     if quote.status not in [QuoteStatus.SENT, QuoteStatus.DRAFT]:
         raise HTTPException(status_code=400, detail="Seuls les devis envoyés peuvent être acceptés")
@@ -2672,6 +2700,7 @@ async def reject_quote(
 ):
     """Mark quote as rejected"""
     quote = locked_quote(db, quote_id, workspace_id)
+    require_unsigned_quote(quote)
     
     if quote.status not in [QuoteStatus.SENT, QuoteStatus.DRAFT]:
         raise HTTPException(status_code=400, detail="Ce devis ne peut pas être refusé")

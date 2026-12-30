@@ -1,4 +1,4 @@
-"""Authenticated AES-256-GCM for local profile photos and super-admin PDF evidence."""
+"""Authenticated AES-256-GCM for local profile photos and PDF evidence."""
 
 import base64
 import os
@@ -55,6 +55,7 @@ def migrate_binaries(db):
     for table, column, context in [
         ("users", "avatar_image", "user-avatar"),
         ("external_client_contracts", "document", "platform-contract"),
+        ("billing_signatures", "signed_pdf", "billing-signature"),
     ]:
         # Small row batches: contract PDFs may be several megabytes each.
         last = 0

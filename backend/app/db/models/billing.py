@@ -7,10 +7,11 @@ from decimal import Decimal
 from enum import Enum as PyEnum
 from sqlalchemy import (
     Column, String, Text, Boolean, DateTime, Date, Enum, ForeignKey,
-    Integer, Numeric, JSON, UniqueConstraint
+    Integer, Numeric, JSON, UniqueConstraint, CheckConstraint, false
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import deferred, relationship
 
+from app.core.encrypted_binary import EncryptedBinary
 from app.db.base import Base
 
 
@@ -97,6 +98,8 @@ class BillingClient(Base):
 class Quote(Base):
     """Devis (Quote)"""
     __tablename__ = "quotes"
+    onsite_signature_enabled = Column(Boolean, nullable=False, default=False, server_default=false())
+    onsite_signed_at = Column(DateTime(timezone=True))
     __table_args__ = (UniqueConstraint("workspace_id", "reference", name="uq_quotes_workspace_reference"),)
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -191,6 +194,8 @@ class QuoteItem(Base):
 class Invoice(Base):
     """Facture (Invoice)"""
     __tablename__ = "invoices"
+    onsite_signature_enabled = Column(Boolean, nullable=False, default=False, server_default=false())
+    onsite_signed_at = Column(DateTime(timezone=True))
     __table_args__ = (UniqueConstraint("workspace_id", "reference", name="uq_invoices_workspace_reference"),)
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -291,6 +296,24 @@ class InvoiceItem(Base):
     
     # Relationship
     invoice = relationship("Invoice", back_populates="items")
+
+
+class BillingSignature(Base):
+    __tablename__ = "billing_signatures"
+    __table_args__ = (
+        CheckConstraint("(quote_id IS NULL) <> (invoice_id IS NULL)", name="ck_billing_signatures_one_document"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    workspace_id = Column(Integer, ForeignKey("workspaces.id", ondelete="CASCADE"), index=True, nullable=False)
+    quote_id = Column(Integer, ForeignKey("quotes.id", ondelete="CASCADE"), unique=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id", ondelete="CASCADE"), unique=True)
+    recorded_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    signer_name = Column(String(160), nullable=False)
+    signed_at = Column(DateTime(timezone=True), nullable=False)
+    attestation = Column(Text, nullable=False)
+    document_sha256 = Column(String(64), nullable=False)
+    signed_pdf = deferred(Column(EncryptedBinary("billing-signature"), nullable=False))
 
 
 class BillingCounter(Base):

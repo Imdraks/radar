@@ -114,6 +114,7 @@ from app.api.subscription import router as subscription_router
 # BILLING - Quotes (Devis) & Invoices (Factures) - Radar Business
 # ============================================================================
 from app.api.billing import router as billing_router
+from app.api.billing_signatures import router as billing_signatures_router
 
 # ============================================================================
 # BANKING - Connexions bancaires - Radar Business
@@ -384,8 +385,10 @@ app.include_router(subscription_router, prefix="/api/v1", tags=["Subscription"])
 # ============================================================================
 # BILLING - Quotes (Devis) & Invoices (Factures) - Radar Business
 # ============================================================================
-app.include_router(billing_router, dependencies=[Depends(get_current_workspace), Depends(require_feature(Feature.INVOICES)), Depends(require_workspace_write)], prefix="/api/v1/billing", tags=["Billing"])
-app.include_router(credit_notes_router, dependencies=[Depends(get_current_workspace), Depends(require_feature(Feature.INVOICES)), Depends(require_workspace_write)], prefix="/api/v1/billing", tags=["Credit notes"])
+billing_access = [Depends(get_current_workspace), Depends(require_feature(Feature.INVOICES)), Depends(require_workspace_write)]
+app.include_router(billing_router, dependencies=billing_access, prefix="/api/v1/billing", tags=["Billing"])
+app.include_router(billing_signatures_router, dependencies=billing_access, prefix="/api/v1/billing", tags=["Billing signatures"])
+app.include_router(credit_notes_router, dependencies=billing_access, prefix="/api/v1/billing", tags=["Credit notes"])
 
 # ============================================================================
 # BANKING - Connexions bancaires - Radar Business

@@ -1,6 +1,14 @@
+import base64
+import hashlib
+import json
 from decimal import Decimal
+from io import BytesIO
+from zipfile import ZipFile
 
 import pytest
+from PIL import Image, ImageDraw
+from pypdf import PdfReader
+from sqlalchemy import text
 
 from app.db.models.billing import BillingClient
 
@@ -205,3 +213,110 @@ def test_document_details_and_lines_are_saved_together(
         assert response.status_code == 400, response.text
         response = client.delete(f"{url}/items/{existing_id}", headers=headers())
         assert response.status_code == 400, response.text
+
+
+@pytest.mark.parametrize("kind", ["quotes", "invoices"])
+def test_onsite_signature_preserves_reviewed_pdf_and_enforces_document_status(
+    client, db_session, actors, headers, kind
+):
+    workspace, other_workspace = actors[1]
+    workspace.plan = other_workspace.plan = "business"
+    customer = BillingClient(workspace_id=workspace.id, name="Client de recette", country="France")
+    db_session.add(customer)
+    db_session.commit()
+    collection = f"/api/v1/billing/{kind}"
+    draft = {
+        "title": "Prestation de recette",
+        "client_id": customer.id,
+        "items": [{"description": "Captation", "quantity": "1", "unit_price": "100"}],
+    }
+    ordinary = client.post(collection, headers=headers(), json=draft)
+    assert ordinary.status_code == 200 and not ordinary.json()["onsite_signature_enabled"]
+    off = client.get(
+        f"{collection}/{ordinary.json()['id']}/onsite-signature/preview", headers=headers()
+    )
+    assert off.status_code == 409
+
+    created = client.post(collection, headers=headers(), json={**draft, "onsite_signature_enabled": True})
+    assert created.status_code == 200, created.text
+    document = created.json()
+    url = f"{collection}/{document['id']}"
+    signing = url + "/onsite-signature"
+    assert client.get(signing + "/preview", headers=headers(1)).status_code == 404
+    assert client.get(signing + "/preview", headers=headers(3)).status_code == 403
+    if kind == "invoices":
+        assert client.get(signing + "/preview", headers=headers()).status_code == 409
+        ready_to_issue(db_session, workspace, document["id"])
+        issued = client.post(url + "/send", headers=headers())
+        assert issued.status_code == 200, issued.text
+
+    offered = client.get(signing + "/preview", headers=headers())
+    assert offered.status_code == 200, offered.text
+    review = offered.json()
+    original = base64.b64decode(review["pdf_base64"])
+    assert hashlib.sha256(original).hexdigest() == review["document_sha256"]
+    hand = Image.new("RGB", (200, 80), "white")
+    def png(image):
+        stream = BytesIO()
+        image.save(stream, format="PNG")
+        return base64.b64encode(stream.getvalue()).decode()
+
+    payload = {
+        "signer_name": "Camille de Recette",
+        "attestation": review["attestation"],
+        "document_sha256": review["document_sha256"],
+        "document_version": review["document_version"],
+        "consent": True,
+        "signature_png": png(hand),
+    }
+    assert client.post(signing, headers=headers(), json=payload).status_code == 422
+    ImageDraw.Draw(hand).line([(10, 52), (41, 12), (57, 55), (92, 24), (175, 42)], fill="black", width=5)
+    payload["signature_png"] = png(hand)
+    assert client.post(signing, headers=headers(3), json=payload).status_code == 403
+    assert client.post(signing, headers=headers(), json={**payload, "consent": False}).status_code == 422
+    if kind == "quotes":
+        edited = client.patch(url, headers=headers(), json={"title": "Prestation révisée"})
+        assert edited.status_code == 200, edited.text
+        assert client.post(signing, headers=headers(), json=payload).status_code == 409
+        review = client.get(signing + "/preview", headers=headers()).json()
+        payload["document_sha256"] = review["document_sha256"]
+        payload["document_version"] = review["document_version"]
+        original = base64.b64decode(review["pdf_base64"])
+
+        alternate = client.post(collection, headers=headers(), json={**draft, "onsite_signature_enabled": True})
+        alternate_url = f"{collection}/{alternate.json()['id']}"
+        assert client.post(alternate_url + "/accept", headers=headers()).status_code == 200
+        assert client.get(alternate_url + "/onsite-signature/preview", headers=headers()).status_code == 200
+
+    signed = client.post(signing, headers=headers(), json=payload)
+    assert signed.status_code == 201, signed.text
+    assert client.post(signing, headers=headers(), json=payload).status_code == 409
+    assert client.get(signing + "/pdf", headers=headers(1)).status_code == 404
+    final = client.get(signing + "/pdf", headers=headers())
+    assert final.status_code == 200 and final.headers["cache-control"] == "no-store"
+    copy = PdfReader(BytesIO(final.content))
+    assert copy.attachments["original-presente.pdf"] == [original]
+    assert "Camille de Recette" in copy.pages[-1].extract_text()
+    assert payload["document_sha256"] in copy.pages[-1].extract_text()
+
+    state = client.get(url, headers=headers()).json()
+    assert state["onsite_signed_at"]
+    if kind == "quotes":
+        assert state["status"] == "ACCEPTED"
+        assert client.patch(url, headers=headers(), json={"title": "Autre version"}).status_code == 409
+        assert client.delete(url, headers=headers()).status_code == 409
+        converted = client.post(url + "/convert", headers=headers(), json={})
+        assert converted.status_code == 200 and converted.json()["onsite_signature_enabled"]
+        assert converted.json()["onsite_signed_at"] is None
+    else:
+        assert state["status"] == "SENT"
+        assert Decimal(state["amount_paid"]) == 0
+
+    archive = client.get(f"/api/v1/privacy/workspace-export?workspace_id={workspace.id}", headers=headers())
+    assert archive.status_code == 200, archive.text if archive.status_code != 200 else None
+    with ZipFile(BytesIO(archive.content)) as bundle:
+        evidence = json.loads(bundle.read("data/billing_signatures.json"))
+        assert len(evidence) == 1
+        assert bundle.read(evidence[0]["signed_pdf_path"]) == final.content
+    stored = db_session.execute(text("SELECT signed_pdf FROM billing_signatures")).scalar_one()
+    assert bytes(stored).startswith(b"radar-blob:v1:")

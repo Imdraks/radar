@@ -334,6 +334,7 @@ def retention_inventory(workspace_id: int, db: Session = Depends(get_db), user=D
         "billing_clients": ("Contacts de facturation", "created_at"),
         "invoices": ("Factures", "created_at"),
         "quotes": ("Devis", "created_at"),
+        "billing_signatures": ("Signatures sur place", "signed_at"),
         "discovery_artists": ("Artistes", "created_at"),
         "artist_snapshots": ("Observations artistiques", "snapshot_date"),
         "workspace_members": ("Membres", "created_at"),
