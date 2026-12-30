@@ -1,4 +1,4 @@
-"""Verify navigation between validation links in one local browser tab."""
+"""Verify public review requests and navigation between links in one local tab."""
 
 import asyncio
 import os
@@ -18,10 +18,28 @@ async def main():
             executable_path=os.getenv("RADAR_BROWSER_PATH"), args=["--no-sandbox"]
         )
         page = await browser.new_page(viewport={"width": 390, "height": 844})
+        await page.add_init_script(
+            """localStorage.setItem('cookie-consent', JSON.stringify({
+                version: '2026-11-13', chosenAt: new Date().toISOString(), analytics: 'denied'
+            }));"""
+        )
+        await page.context.add_cookies(
+            [
+                {"name": "radar_review_fixture", "value": "session", "url": BASE, "httpOnly": True},
+                {"name": "XSRF-TOKEN", "value": "fixture", "url": BASE},
+            ]
+        )
         requests = []
+        decisions = []
+        sent_context = set()
         names = {"test-first": "Premier livrable", "test-second": "Deuxième livrable"}
 
+        async def record_context(request):
+            headers = await request.all_headers()
+            sent_context.update(headers.keys() & {"cookie", "x-xsrf-token", "authorization", "referer"})
+
         async def resolve(route):
+            await record_context(route.request)
             token = route.request.post_data_json["token"]
             requests.append(token)
             if token == "test-revoked":
@@ -36,7 +54,13 @@ async def main():
                 }
             )
 
+        async def decide(route):
+            await record_context(route.request)
+            decisions.append(route.request.post_data_json)
+            await route.fulfill(json={"status": "approved"})
+
         await page.route("**/api/v1/review/resolve", resolve)
+        await page.route("**/api/v1/review/decide", decide)
         await page.goto(f"{BASE}/review#token=test-first", wait_until="domcontentloaded")
         await expect(page.get_by_role("heading", name="Premier livrable")).to_be_visible()
         name = page.get_by_label("Votre nom")
@@ -49,6 +73,9 @@ async def main():
         await expect(name).to_have_value("")
         await expect(feedback).to_have_value("")
         assert await page.evaluate("location.hash") == ""
+        await name.fill("Client de recette")
+        await page.get_by_role("button", name="Valider ce livrable").click()
+        await expect(page.get_by_role("status")).to_have_text("Votre validation a été enregistrée.")
 
         await page.goto(f"{BASE}/review#token=test-revoked", wait_until="domcontentloaded")
         await expect(
@@ -57,6 +84,11 @@ async def main():
         await expect(page.get_by_role("link", name="Consulter le livrable")).to_have_count(0)
         assert await page.evaluate("location.hash") == ""
         assert requests == ["test-first", "test-second", "test-revoked"]
+        assert decisions == [
+            {"token": "test-second", "name": "Client de recette", "feedback": "", "decision": "approved"}
+        ]
+        assert not sent_context, sorted(sent_context)
+        print("PASS public review: link switching, decision and anonymous request context", flush=True)
         await browser.close()
 
 
