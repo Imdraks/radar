@@ -67,6 +67,42 @@ def test_legacy_project_without_direct_workspace_id_remains_accessible(client, d
     assert client.get(f'/api/v1/agency/projects/{project.id}/detail',headers=headers(1)).status_code == 404
 
 
+def test_client_deletion_preserves_linked_projects_and_deals(
+    client, db_session, actors, headers
+):
+    from app.db.models.agency import Client, Deal, DealStatus, Project, ProjectStatus
+
+    workspace = actors[1][0]
+    workspace.plan = "business"
+    project_client = Client(workspace_id=workspace.id, name="Client du projet archivé")
+    deal_client = Client(workspace_id=workspace.id, name="Client du deal clos")
+    unused_client = Client(workspace_id=workspace.id, name="Client sans relation")
+    db_session.add_all([project_client, deal_client, unused_client])
+    db_session.flush()
+    project = Project(
+        name="Historique projet", client_id=project_client.id,
+        workspace_id=None, status=ProjectStatus.ARCHIVED,
+    )
+    deal = Deal(
+        title="Historique commercial", client_id=deal_client.id, status=DealStatus.LOST,
+    )
+    db_session.add_all([project, deal])
+    db_session.commit()
+    authorization = headers()
+
+    for customer, relation in [(project_client, project), (deal_client, deal)]:
+        response = client.delete(f"/api/v1/agency/clients/{customer.id}", headers=authorization)
+        assert response.status_code == 409, response.text
+        db_session.refresh(relation)
+        assert relation.client_id == customer.id
+        preserved = client.get(f"/api/v1/agency/clients/{customer.id}", headers=authorization)
+        assert preserved.status_code == 200
+
+    response = client.delete(f"/api/v1/agency/clients/{unused_client.id}", headers=authorization)
+    assert response.status_code == 200
+    assert client.get(f"/api/v1/agency/clients/{unused_client.id}", headers=authorization).status_code == 404
+
+
 def test_seat_limit_is_enforced_when_adding_a_member(client, db_session, actors, headers):
     workspace = actors[1][0]
     workspace.max_seats=2  # Owner and existing viewer already fill the contract.
