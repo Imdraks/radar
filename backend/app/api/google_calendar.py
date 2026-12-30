@@ -112,7 +112,6 @@ async def google_calendar_callback(
     Exchanges code for tokens and stores them for the user.
     """
     stored_state = integration_oauth.consume(db, state, 'calendar')
-    user_id = stored_state['user_id']
     if error or not code:
         return integration_oauth.return_to_settings(
             CALENDAR_SETTINGS, calendar_error="access_denied" if error == "access_denied" else "connection_failed"
@@ -151,7 +150,7 @@ async def google_calendar_callback(
         # Revalidate the originating account, session and workspace after Google
         # responds, and report success only if the server-side cache write works.
         integration_oauth.save_tokens(
-            db, stored_state, f"google_calendar_tokens:{user_id}",
+            db, stored_state,
             {
                 "access_token": tokens.get("access_token"),
                 "refresh_token": tokens.get("refresh_token"),
@@ -196,7 +195,7 @@ async def disconnect_calendar(
     current_user: User = Depends(get_current_user),
 ):
     """Disconnect Google Calendar integration"""
-    return integration_oauth.disconnect(f"google_calendar_tokens:{current_user.id}")
+    return integration_oauth.disconnect('calendar', current_user.id)
 
 
 # ============================================================================
