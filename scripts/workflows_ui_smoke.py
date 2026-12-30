@@ -21,6 +21,48 @@ USER = {
     "is_whitelisted": True,
     "is_superuser": False,
 }
+LONG_BILLING_LINE = "Captation-" + "detail" * 12
+
+
+async def check_billing_editor(page, width):
+    await page.set_viewport_size({"width": width, "height": 722})
+    for path, table_name in (("devis", "Lignes du devis"), ("factures", "Lignes de la facture")):
+        await page.goto(f"{BASE}/{path}/31", wait_until="domcontentloaded")
+        await page.get_by_role("button", name="Modifier", exact=True).click()
+        table = page.get_by_role("table", name=table_name)
+        line = table.get_by_role("row").filter(has_text=LONG_BILLING_LINE)
+        await line.scroll_into_view_if_needed()
+        assert await table.evaluate("el => el.parentElement.scrollWidth <= el.parentElement.clientWidth")
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        price_column = table.get_by_role("columnheader", name="Prix unit.", exact=True)
+        if width < 640:
+            await expect(price_column).to_have_count(0)
+            await expect(line.get_by_text("2 heures ×", exact=False)).to_be_visible()
+        else:
+            await expect(price_column).to_be_visible()
+
+        await line.get_by_role("button", name="Modifier la ligne", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Modifier la ligne")
+        await dialog.get_by_placeholder("Description de la prestation").fill("Captation et montage")
+        await dialog.get_by_role("button", name="Enregistrer", exact=True).click()
+        await expect(dialog).to_be_hidden()
+        edited = table.get_by_role("row").filter(has_text="Captation et montage")
+        await edited.scroll_into_view_if_needed()
+        actions = page.get_by_role("group", name="Enregistrement du document")
+        await expect(actions).to_be_in_viewport()
+        if width < 1024:
+            navigation = page.get_by_role("navigation", name="Accès rapides")
+            await expect(navigation).to_be_in_viewport()
+            actions_box, navigation_box = await actions.bounding_box(), await navigation.bounding_box()
+            assert actions_box["y"] + actions_box["height"] <= navigation_box["y"]
+            await navigation.get_by_role("link", name="Vue d’ensemble").click(trial=True)
+            if os.environ.get("RADAR_TEST_ANALYTICS_ID"):
+                await navigation.get_by_role("button", name="Préférences cookies").click(trial=True)
+        await actions.get_by_role("button", name="Enregistrer", exact=True).click()
+        await expect(actions).to_have_count(0)
+        await page.reload(wait_until="domcontentloaded")
+        await expect(edited).to_be_visible()
+    await page.set_viewport_size({"width": width, "height": 960})
 
 
 async def main():
@@ -51,6 +93,32 @@ async def main():
             deadline_pages = []
             fail = True
             can_write = True
+            billing_documents = {
+                kind: {
+                    "id": 31,
+                    "title": "Captation pour le concert de recette",
+                    "reference": reference,
+                    "status": "DRAFT",
+                    "issue_date": "2026-11-27",
+                    "created_at": "2026-11-27T09:00:00",
+                    "updated_at": "2026-11-27T09:00:00",
+                    "subtotal": "180.00",
+                    "tax_rate": "20",
+                    "tax_amount": "36.00",
+                    "discount_percent": "0",
+                    "discount_amount": "0",
+                    "total": "216.00",
+                    "amount_paid": "0",
+                    "items": [{
+                        "id": 15, "position": 0, "description": LONG_BILLING_LINE, "quantity": "2.00",
+                        "unit": "heures", "unit_price": "90.00", "line_total": "180.00",
+                    }],
+                }
+                for kind, reference in (
+                    ("quotes", "DEV-2026-001"),
+                    ("invoices", "BROUILLON-12345678901234567890123456789012"),
+                )
+            }
             crm_client = {
                 "id": 5,
                 "name": "TEST Client CRM",
@@ -84,6 +152,8 @@ async def main():
                             "discovery",
                             "assets",
                             "clients",
+                            "quotes",
+                            "invoices",
                         ],
                         "max_seats": 10,
                         "current_seats": 1,
@@ -92,6 +162,14 @@ async def main():
                     data = {
                         "sections": {
                             "Organisation": [
+                                {
+                                    "path": "/today",
+                                    "label": "Vue d’ensemble",
+                                    "icon": "LayoutDashboard",
+                                    "available": True,
+                                    "locked": False,
+                                    "admin_only": False,
+                                },
                                 {
                                     "path": "/templates",
                                     "label": "Modèles de production",
@@ -103,6 +181,17 @@ async def main():
                             ]
                         }
                     }
+                elif path in {"/api/v1/billing/quotes/31", "/api/v1/billing/invoices/31"}:
+                    document = billing_documents[path.split("/")[-2]]
+                    if route.request.method == "PATCH":
+                        assert parse_qs(url.query) == {"workspace_id": ["1"]}
+                        payload = route.request.post_data_json
+                        assert payload["expected_updated_at"] == document["updated_at"]
+                        assert payload["items"][0]["id"] == 15
+                        assert payload["items"][0]["description"] == "Captation et montage"
+                        document["items"][0].update(payload["items"][0])
+                        document["updated_at"] = "2026-11-27T10:00:00"
+                    data = document
                 elif path.endswith("/workbench/templates"):
                     assert parse_qs(url.query).get("workspace_id") == ["1"]
                     if route.request.method == "POST":
@@ -542,6 +631,8 @@ async def main():
             await expect(page.get_by_role("heading", name="TEST Réunion agenda", exact=True)).to_be_visible()
             assert [event["project_id"] for event in calendar_events] == [119]
 
+            await check_billing_editor(page, width)
+
             can_write = False
             await page.goto(BASE + "/agency-calendar", wait_until="domcontentloaded")
             await expect(page.get_by_role("heading", name="TEST Réunion agenda", exact=True)).to_be_visible()
@@ -616,7 +707,7 @@ async def main():
             assert not errors, errors
             await context.close()
             print(
-                f"PASS workflows {width}px: templates, event details, scoped search, deliverables, calendar, CRM contacts and external review",
+                f"PASS workflows {width}px: templates, events, search, deliverables, calendar, billing, CRM and external review",
                 flush=True,
             )
         await browser.close()

@@ -1,11 +1,15 @@
 'use client';
+import {
+  BillingDocumentLines, BillingSaveActions, BillingTotals, billingDocumentIsDirty, billingDraftTotals,
+  formatBillingAmount as formatCurrency, type BillingLine,
+} from '@/components/billing/BillingDocumentLines';
 import { workspaceFetch } from "@/lib/workspace-fetch";
 
 import { useState, useEffect } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { 
-  Receipt, ArrowLeft, Edit2, Trash2, Plus, Save, Send, Check, X,
-  Building2, User, Calendar, Clock, FileText, ArrowRight, Printer, Download, Eye, Pencil, Cloud, ExternalLink
+  Receipt, ArrowLeft, Edit2, Plus, Save, Send, Check, X,
+  Building2, User, Calendar, Clock, FileText, ArrowRight, Printer, Download, Eye, Cloud, ExternalLink
 } from 'lucide-react';
 import { AppLayoutWithOnboarding, ProtectedRoute } from "@/components/layout";
 import { Button } from '@/components/ui/button';
@@ -14,15 +18,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-  TableFooter,
-} from '@/components/ui/table';
 import {
   Select,
   SelectContent,
@@ -38,18 +33,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Separator } from '@/components/ui/separator';
 import { toast } from 'sonner';
-
-interface QuoteItem {
-  id: number;
-  position: number;
-  description: string;
-  quantity: number;
-  unit: string;
-  unit_price: number;
-  line_total: number;
-}
 
 interface Client {
   id: number;
@@ -80,7 +64,7 @@ interface Quote {
   total: number;
   terms?: string;
   notes?: string;
-  items: QuoteItem[];
+  items: BillingLine[];
   invoice_id?: number;
   created_at: string;
   updated_at: string;
@@ -145,8 +129,8 @@ export default function QuoteDetailPage() {
   });
 
   // Local items management (for temporary edits before saving)
-  const [localItems, setLocalItems] = useState<QuoteItem[]>([]);
-  const [originalItems, setOriginalItems] = useState<QuoteItem[]>([]);
+  const [localItems, setLocalItems] = useState<BillingLine[]>([]);
+  const [originalItems, setOriginalItems] = useState<BillingLine[]>([]);
   const [nextTempId, setNextTempId] = useState(-1); // IDs négatifs pour les nouveaux items
 
   // New item form
@@ -284,7 +268,7 @@ export default function QuoteDetailPage() {
     }
     
     // Ajouter localement avec un ID temporaire négatif
-    const tempItem: QuoteItem = {
+    const tempItem: BillingLine = {
       id: nextTempId,
       position: localItems.length,
       description: newItem.description,
@@ -307,7 +291,7 @@ export default function QuoteDetailPage() {
     toast.success('Ligne supprimée (non enregistrée)');
   };
 
-  const openEditItemDialog = (item: QuoteItem) => {
+  const openEditItemDialog = (item: BillingLine) => {
     setEditingItemId(item.id);
     setEditItem({
       description: item.description,
@@ -403,10 +387,6 @@ export default function QuoteDetailPage() {
     } catch (err) {
       toast.error('Erreur de connexion');
     }
-  };
-
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' }).format(amount);
   };
 
   const formatDate = (dateStr: string) => {
@@ -510,22 +490,23 @@ export default function QuoteDetailPage() {
   }
 
   const isEditable = quote.status === 'DRAFT' || quote.status === 'SENT';
+  const amounts = editing ? billingDraftTotals(localItems, editForm.tax_rate, editForm.discount_percent) : quote;
+  const hasChanges = editing && billingDocumentIsDirty(editForm, originalForm, localItems, originalItems);
 
   return (
-    <>
     <ProtectedRoute>
       <AppLayoutWithOnboarding>
-        <div className="p-6 space-y-6">
+        <div className="space-y-6 sm:p-6">
           {/* Header */}
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-4">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-4">
+            <div className="flex min-w-0 max-w-full items-start gap-4">
               <Button variant="ghost" onClick={() => router.push('/devis')}>
                 <ArrowLeft className="h-4 w-4 mr-2" />
                 Retour
               </Button>
-              <div>
-                <div className="flex items-center gap-3">
-                  <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
+              <div className="min-w-0">
+                <div className="flex min-w-0 flex-wrap items-center gap-3">
+                  <h1 className="min-w-0 break-all text-2xl font-bold text-gray-900 dark:text-white">
                     {quote.reference}
                   </h1>
                   <Badge className={STATUS_CONFIG[quote.status].color}>
@@ -535,7 +516,7 @@ export default function QuoteDetailPage() {
                 <p className="text-gray-500 dark:text-gray-400">{quote.title}</p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {quote.status === 'DRAFT' && (
                 <Button variant="outline" disabled={editing} onClick={() => updateStatus('SENT')}>
                   <Send className="h-4 w-4 mr-2" />
@@ -604,9 +585,11 @@ export default function QuoteDetailPage() {
             </div>
           </div>
 
+          {hasChanges && <BillingSaveActions saving={saving} onCancel={discardEdits} onSave={saveQuote} />}
+
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Main Content */}
-            <div className="lg:col-span-2 space-y-6">
+            <div className="min-w-0 space-y-6 lg:col-span-2">
               {/* Quote Info */}
               {editing ? (
                 <Card>
@@ -726,137 +709,18 @@ export default function QuoteDetailPage() {
           )}
 
           {/* Items Table */}
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <CardTitle>Lignes du devis</CardTitle>
-                {editing && (
-                  <Button 
-                    size="sm" 
-                    onClick={() => setShowAddItemDialog(true)}
-                    className="bg-emerald-500 hover:bg-emerald-600"
-                  >
-                    <Plus className="h-4 w-4 mr-2" />
-                    Ajouter une ligne
-                  </Button>
-                )}
-              </div>
-            </CardHeader>
-            <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-[50%]">Description</TableHead>
-                    <TableHead className="text-right">Qté</TableHead>
-                    <TableHead>Unité</TableHead>
-                    <TableHead className="text-right">Prix unit.</TableHead>
-                    <TableHead className="text-right">Total</TableHead>
-                    {editing && <TableHead className="w-[100px]"></TableHead>}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {localItems.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={editing ? 6 : 5} className="text-center py-8 text-gray-500">
-                        Aucune ligne. Ajoutez des prestations au devis.
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    localItems.map((item) => (
-                      <TableRow key={item.id}>
-                        <TableCell>{item.description}</TableCell>
-                        <TableCell className="text-right">{item.quantity}</TableCell>
-                        <TableCell>{item.unit}</TableCell>
-                        <TableCell className="text-right">{formatCurrency(Number(item.unit_price))}</TableCell>
-                        <TableCell className="text-right font-medium">{formatCurrency(Number(item.line_total))}</TableCell>
-                        {editing && (
-                          <TableCell>
-                            <div className="flex gap-1">
-                              <Button 
-                                variant="ghost" 
-                                size="icon"
-                                aria-label="Modifier la ligne"
-                                onClick={() => openEditItemDialog(item)}
-                                className="text-blue-600 hover:text-blue-700"
-                              >
-                                <Pencil className="h-4 w-4" />
-                              </Button>
-                              <Button 
-                                variant="ghost" 
-                                size="icon"
-                                aria-label="Supprimer la ligne"
-                                onClick={() => deleteItem(item.id)}
-                                className="text-red-600 hover:text-red-700"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </Button>
-                            </div>
-                          </TableCell>
-                        )}
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-                {localItems.length > 0 && (
-                  <TableFooter>
-                    {(() => {
-                      // Calculer les totaux locaux
-                      const localSubtotal = localItems.reduce((sum, item) => sum + (Number(item.line_total) || 0), 0);
-                      const taxRate = editing ? (parseFloat(editForm.tax_rate) || 0) : (quote.tax_rate || 0);
-                      const discountPercent = editing ? (parseFloat(editForm.discount_percent) || 0) : (quote.discount_percent || 0);
-                      const discountAmount = localSubtotal * (discountPercent / 100);
-                      const taxableAmount = localSubtotal - discountAmount;
-                      const taxAmount = taxableAmount * (taxRate / 100);
-                      const total = taxableAmount + taxAmount;
-                      
-                      return (
-                        <>
-                          <TableRow>
-                            <TableCell colSpan={editing ? 4 : 3} className="text-right font-medium">
-                              Sous-total HT
-                            </TableCell>
-                            <TableCell className="text-right font-medium">
-                              {formatCurrency(localSubtotal)}
-                            </TableCell>
-                            {editing && <TableCell />}
-                          </TableRow>
-                          {discountAmount > 0 && (
-                            <TableRow>
-                              <TableCell colSpan={editing ? 4 : 3} className="text-right text-red-600">
-                                Remise ({discountPercent}%)
-                              </TableCell>
-                              <TableCell className="text-right text-red-600">
-                                -{formatCurrency(discountAmount)}
-                              </TableCell>
-                              {editing && <TableCell />}
-                            </TableRow>
-                          )}
-                          <TableRow>
-                            <TableCell colSpan={editing ? 4 : 3} className="text-right">
-                              TVA ({taxRate}%)
-                            </TableCell>
-                            <TableCell className="text-right">
-                              {formatCurrency(taxAmount)}
-                            </TableCell>
-                            {editing && <TableCell />}
-                          </TableRow>
-                          <TableRow className="bg-gray-50 dark:bg-gray-800">
-                            <TableCell colSpan={editing ? 4 : 3} className="text-right font-bold text-lg">
-                              Total TTC
-                            </TableCell>
-                            <TableCell className="text-right font-bold text-lg">
-                              {formatCurrency(total)}
-                            </TableCell>
-                            {editing && <TableCell />}
-                          </TableRow>
-                        </>
-                      );
-                    })()}
-                  </TableFooter>
-                )}
-              </Table>
-            </CardContent>
-          </Card>
+          <BillingDocumentLines
+            title="Lignes du devis"
+            emptyMessage="Ajoutez une ligne pour détailler le devis."
+            lines={localItems}
+            amounts={amounts}
+            editor={editing ? {
+              add: () => setShowAddItemDialog(true),
+              edit: openEditItemDialog,
+              remove: deleteItem,
+              saving,
+            } : undefined}
+          />
         </div>
 
         {/* Sidebar */}
@@ -910,40 +774,7 @@ export default function QuoteDetailPage() {
               <CardTitle>Résumé</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
-              {(() => {
-                // Calculer les totaux locaux pour le résumé
-                const localSubtotal = localItems.reduce((sum, item) => sum + (Number(item.line_total) || 0), 0);
-                const taxRate = editing ? (parseFloat(editForm.tax_rate) || 0) : (quote.tax_rate || 0);
-                const discountPercent = editing ? (parseFloat(editForm.discount_percent) || 0) : (quote.discount_percent || 0);
-                const discountAmount = localSubtotal * (discountPercent / 100);
-                const taxableAmount = localSubtotal - discountAmount;
-                const taxAmount = taxableAmount * (taxRate / 100);
-                const total = taxableAmount + taxAmount;
-                
-                return (
-                  <>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Sous-total HT</span>
-                      <span>{formatCurrency(localSubtotal)}</span>
-                    </div>
-                    {discountAmount > 0 && (
-                      <div className="flex justify-between text-red-600">
-                        <span>Remise ({discountPercent}%)</span>
-                        <span>-{formatCurrency(discountAmount)}</span>
-                      </div>
-                    )}
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">TVA ({taxRate}%)</span>
-                      <span>{formatCurrency(taxAmount)}</span>
-                    </div>
-                    <Separator />
-                    <div className="flex justify-between text-lg font-bold">
-                      <span>Total TTC</span>
-                      <span>{formatCurrency(total)}</span>
-                    </div>
-                  </>
-                );
-              })()}
+              <BillingTotals amounts={amounts} />
             </CardContent>
           </Card>
 
@@ -1165,62 +996,5 @@ export default function QuoteDetailPage() {
       </AppLayoutWithOnboarding>
     </ProtectedRoute>
     
-    {/* Popup de sauvegarde flottant - complètement en dehors de tout layout */}
-    {(() => {
-      // Détecter si les items ont changé
-      const itemsChanged = () => {
-        if (localItems.length !== originalItems.length) return true;
-        for (const local of localItems) {
-          const orig = originalItems.find(o => o.id === local.id);
-          if (!orig) return true;
-          if (
-            orig.description !== local.description ||
-            orig.quantity !== local.quantity ||
-            orig.unit !== local.unit ||
-            orig.unit_price !== local.unit_price
-          ) return true;
-        }
-        return false;
-      };
-      
-      // Détecter si des modifications ont été faites
-      const hasChanges = editing && (
-        editForm.title !== originalForm.title ||
-        editForm.description !== originalForm.description ||
-        editForm.client_id !== originalForm.client_id ||
-        editForm.validity_date !== originalForm.validity_date ||
-        editForm.tax_rate !== originalForm.tax_rate ||
-        editForm.discount_percent !== originalForm.discount_percent ||
-        editForm.terms !== originalForm.terms ||
-        editForm.notes !== originalForm.notes ||
-        itemsChanged()
-      );
-      
-      if (!hasChanges) return null;
-      
-      return (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[9999]" style={{ position: 'fixed' }}>
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl px-5 py-3 flex items-center gap-3" style={{ border: '2px solid #E5E7EB' }}>
-            <button
-              onClick={discardEdits}
-              disabled={saving}
-              className="flex items-center gap-2 px-5 py-2.5 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors font-medium"
-            >
-              <X className="h-4 w-4" />
-              Annuler
-            </button>
-            <button
-              onClick={saveQuote}
-              disabled={saving}
-              className="flex items-center gap-2 px-5 py-2.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg font-medium transition-colors disabled:opacity-50"
-            >
-              <Save className="h-4 w-4" />
-              {saving ? 'Enregistrement...' : 'Enregistrer'}
-            </button>
-          </div>
-        </div>
-      );
-    })()}
-    </>
   );
 }
