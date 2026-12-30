@@ -3,6 +3,7 @@ Workspace & InboxItem Models
 Multi-user workspace for team collaboration with Google Drive integration
 """
 import enum
+import json
 from datetime import datetime
 from typing import Optional, List, TYPE_CHECKING
 from sqlalchemy import (
@@ -281,7 +282,7 @@ class InboxItem(Base):
     def parse_text(cls, text: str) -> dict:
         """
         Parse text for tags, due dates, and type hints.
-        Format: "Text content @client #project due:2026-01-25 type:idea"
+        Format: 'Text content @"Client name" #"Project name" due:2026-01-25 type:idea'
         """
         import re
         
@@ -294,21 +295,26 @@ class InboxItem(Base):
             "tags": []
         }
         
-        # Extract @client
-        client_match = re.search(r'@(\w+)', text)
-        if client_match:
-            result["mentioned_client"] = client_match.group(1)
-            text = text.replace(client_match.group(0), "").strip()
-        
-        # Extract #project or #tag
-        tag_matches = re.findall(r'#(\w+)', text)
-        if tag_matches:
-            result["tags"] = tag_matches
-            # First tag might be project name
-            if tag_matches:
-                result["mentioned_project"] = tag_matches[0]
-            for match in tag_matches:
-                text = text.replace(f"#{match}", "").strip()
+        def capture_mention(match):
+            marker, token = match.groups()
+            try:
+                name = json.loads(token) if token.startswith('"') else token
+                name.encode("utf-8")
+            except (json.JSONDecodeError, UnicodeError):
+                return match.group(0)
+            if not name.strip() or len(name) > 255 or "\x00" in name:
+                return match.group(0)
+            if marker == "#":
+                result["tags"].append(name)
+                if result["mentioned_project"] is None:
+                    result["mentioned_project"] = name
+            elif result["mentioned_client"] is None:
+                result["mentioned_client"] = name
+            elif result["mentioned_client"] != name:
+                return match.group(0)
+            return ""
+
+        text = re.sub(r'((?<![\w.+%-])@|#)("(?:[^"\\\r\n]|\\.)*"|\w+)', capture_mention, text).strip()
         
         # Extract due:YYYY-MM-DD
         due_match = re.search(r'due:(\d{4}-\d{2}-\d{2})', text)

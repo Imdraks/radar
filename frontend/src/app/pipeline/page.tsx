@@ -24,6 +24,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { ClientPicker } from "@/components/clients/ClientPicker";
+import type { ClientDirectoryEntry } from "@/lib/client-directory";
 
 interface Deal {
   id: number;
@@ -58,11 +60,6 @@ interface PipelineData {
   total_value: number;
 }
 
-interface Client {
-  id: number;
-  name: string;
-}
-
 const STATUS_COLORS: Record<string, string> = {
   new: 'bg-blue-500',
   contacted: 'bg-purple-500',
@@ -84,7 +81,6 @@ export default function PipelinePage() {
 
 function PipelineContent() {
   const [data, setData] = useState<PipelineData | null>(null);
-  const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [draggedDeal, setDraggedDeal] = useState<Deal | null>(null);
@@ -100,7 +96,7 @@ function PipelineContent() {
   // Form state
   const [newDeal, setNewDeal] = useState({
     title: '',
-    client_id: '',
+    client: null as ClientDirectoryEntry | null,
     value: '',
     status: 'new',
     source: '',
@@ -110,7 +106,7 @@ function PipelineContent() {
   // Edit form state
   const [editDeal, setEditDeal] = useState({
     title: '',
-    client_id: '',
+    client: null as ClientDirectoryEntry | null,
     value: '',
     status: 'new',
     source: '',
@@ -120,20 +116,12 @@ function PipelineContent() {
   const fetchPipeline = async () => {
     try {
       const token = localStorage.getItem('access_token');
-      const [pipelineRes, clientsRes] = await Promise.all([
-        workspaceFetch('/api/v1/agency/pipeline', {
-          headers: { 'Authorization': `Bearer ${token}` },
-        }),
-        workspaceFetch('/api/v1/agency/clients', {
-          headers: { 'Authorization': `Bearer ${token}` },
-        }),
-      ]);
+      const pipelineRes = await workspaceFetch('/api/v1/agency/pipeline', {
+        headers: { 'Authorization': `Bearer ${token}` },
+      });
       
       if (pipelineRes.ok) {
         setData(await pipelineRes.json());
-      }
-      if (clientsRes.ok) {
-        setClients(await clientsRes.json());
       }
     } catch (err) {
       console.error('Failed to fetch pipeline:', err);
@@ -179,7 +167,8 @@ function PipelineContent() {
 
   const handleCreateDeal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savingDeal) return;
+    const { client, ...fields } = newDeal;
+    if (savingDeal || !client) return;
     setSavingDeal(true);
     setDealError('');
     
@@ -192,15 +181,15 @@ function PipelineContent() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          ...newDeal,
-          client_id: parseInt(newDeal.client_id),
+          ...fields,
+          client_id: client.id,
           value: newDeal.value ? parseFloat(newDeal.value) : null,
         }),
       });
       
       if (!response.ok) throw new Error('Impossible de créer le deal.');
       setShowAddModal(false);
-      setNewDeal({ title: '', client_id: '', value: '', status: 'new', source: '', notes: '' });
+      setNewDeal({ title: '', client: null, value: '', status: 'new', source: '', notes: '' });
       await fetchPipeline();
     } catch {
       setDealError('Impossible de créer le deal.');
@@ -213,7 +202,7 @@ function PipelineContent() {
     setShowViewModal(false);
     setEditDeal({
       title: deal.title,
-      client_id: deal.client_id.toString(),
+      client: { id: deal.client_id, name: deal.client_name ?? 'Client lié' },
       value: deal.value?.toString() ?? '',
       status: deal.status,
       source: deal.source ?? '',
@@ -244,7 +233,7 @@ function PipelineContent() {
   // Save edited deal
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedDeal || savingDeal) return;
+    if (!selectedDeal || savingDeal || !editDeal.client) return;
     setSavingDeal(true);
     setDealError('');
 
@@ -258,7 +247,7 @@ function PipelineContent() {
         },
         body: JSON.stringify({
           title: editDeal.title,
-          client_id: parseInt(editDeal.client_id),
+          client_id: editDeal.client.id,
           value: editDeal.value ? parseFloat(editDeal.value) : null,
           status: editDeal.status,
           source: editDeal.source.trim() || null,
@@ -486,25 +475,8 @@ function PipelineContent() {
                 />
               </div>
               
-              <div>
-                <label htmlFor="create-deal-client" className="block text-sm font-medium text-gray-700 mb-1">
-                  Client *
-                </label>
-                <select
-                  id="create-deal-client"
-                  required
-                  value={newDeal.client_id}
-                  onChange={(e) => setNewDeal({ ...newDeal, client_id: e.target.value })}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
-                >
-                  <option value="">Sélectionner un client</option>
-                  {clients.map((client) => (
-                    <option key={client.id} value={client.id}>
-                      {client.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <ClientPicker id="create-deal-client" disabled={savingDeal} value={newDeal.client}
+                onChange={client => setNewDeal(previous => ({ ...previous, client }))} />
               
               <div className="grid grid-cols-2 gap-4">
                 <div>
@@ -678,21 +650,8 @@ function PipelineContent() {
                 />
               </div>
               
-              <div>
-                <label htmlFor="edit-deal-client" className="block text-sm font-medium text-gray-700 mb-1">Client *</label>
-                <select
-                  id="edit-deal-client"
-                  required
-                  value={editDeal.client_id}
-                  onChange={(e) => setEditDeal({ ...editDeal, client_id: e.target.value })}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
-                >
-                  <option value="">Sélectionner un client</option>
-                  {clients.map((client) => (
-                    <option key={client.id} value={client.id}>{client.name}</option>
-                  ))}
-                </select>
-              </div>
+              <ClientPicker id="edit-deal-client" disabled={savingDeal} value={editDeal.client}
+                onChange={client => setEditDeal(previous => ({ ...previous, client }))} />
               
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>

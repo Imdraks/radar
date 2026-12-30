@@ -38,6 +38,7 @@ async def main():
             errors = []
             made = []
             project_deliverables = []
+            project_writes = []
             fail = True
             can_write = True
             crm_client = {
@@ -133,7 +134,7 @@ async def main():
                     assert parse_qs(url.query) == {"workspace_id": ["1"]}
                     assert route.request.method == "POST"
                     search = route.request.post_data_json
-                    if search["skip"] == 24:
+                    if search["skip"] == 24 or search["search"] == "Client page 2":
                         data = {"items": [{"id": 6, "name": "TEST Client page 2", "contacts": []}], "has_more": False}
                     else:
                         data = {"items": [crm_client], "has_more": not search["search"]}
@@ -159,6 +160,12 @@ async def main():
                         "tasks_doing": 0,
                         "tasks_done": 0,
                     }
+                elif path == "/api/v1/agency/projects":
+                    if route.request.method == "POST":
+                        project_writes.append(route.request.post_data_json)
+                        data = {"id": 13, **project_writes[-1]}
+                    else:
+                        data = []
                 elif path == "/api/v1/agency/projects/12/overview":
                     data = {"today_tasks": [], "pending_validations": [], "recent_activity": []}
                 elif path == "/api/v1/agency/projects/12/deliverables":
@@ -322,6 +329,19 @@ async def main():
             await expect(page.get_by_role("heading", name="TEST Client page 2", exact=True)).to_be_visible()
             await expect(page.get_by_text("25", exact=True)).to_be_visible()
             await expect(page.get_by_role("button", name="Page suivante", exact=True)).to_be_disabled()
+
+            await page.goto(BASE + "/projects", wait_until="domcontentloaded")
+            await page.get_by_role("button", name="Nouveau projet", exact=True).click()
+            await page.get_by_placeholder("Ex: Campagne Summer 2025").fill("TEST nouveau projet")
+            picker_search = page.get_by_role("searchbox", name="Rechercher un client", exact=True)
+            await picker_search.fill("Client page 2")
+            client_picker = page.get_by_label("Client (facultatif)", exact=True)
+            await expect(client_picker.get_by_role("option", name="TEST Client page 2")).to_have_count(1)
+            await picker_search.press("Enter")
+            await client_picker.select_option("6")
+            await page.get_by_role("button", name="Créer le projet", exact=True).click()
+            await expect(page.get_by_text("Projet créé", exact=True)).to_be_visible()
+            assert [request["client_id"] for request in project_writes] == [6]
 
             can_write = False
             await page.goto(BASE + "/projects/12", wait_until="domcontentloaded")

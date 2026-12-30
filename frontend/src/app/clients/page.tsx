@@ -45,6 +45,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useSubscriptionStore, useWorkspaceWrite } from "@/store/subscriptionStore";
+import { searchClientDirectory } from "@/lib/client-directory";
 
 interface ClientContact {
   name?: string | null;
@@ -94,7 +95,7 @@ const getAuthHeaders = (): Record<string, string> => {
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
-function clientsPath(workspaceId: number, clientId?: number | "search" | "summary") {
+function clientsPath(workspaceId: number, clientId?: number | "summary") {
   const client = clientId === undefined ? "" : `/${clientId}`;
   return `/api/v1/agency/clients${client}?workspace_id=${workspaceId}`;
 }
@@ -181,18 +182,11 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
   const [formBankName, setFormBankName] = useState("");
 
   const search = searchTerm.trim();
-  const pageQuery = useQuery<{ items: Client[]; has_more: boolean }>({
+  const pageQuery = useQuery({
     queryKey: [...clientsKey, "page", search, page],
-    queryFn: async ({ signal }) => {
-      const res = await workspaceFetch(clientsPath(workspaceId, "search"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-        body: JSON.stringify({ search, skip: page * clientsPerPage, limit: clientsPerPage }),
-        signal,
-      });
-      if (!res.ok) throw new Error("Impossible de charger les clients.");
-      return res.json();
-    },
+    queryFn: ({ signal }) => searchClientDirectory<Client>({
+      workspaceId, search, skip: page * clientsPerPage, limit: clientsPerPage, signal,
+    }),
   });
   const summaryQuery = useQuery<ClientDirectorySummary>({
     queryKey: [...clientsKey, "summary"],
