@@ -79,13 +79,22 @@ interface Client {
   total_value?: number;
 }
 
+interface ClientDirectorySummary {
+  client_count: number;
+  active_projects_count: number;
+  active_deals_count: number;
+  total_value: number;
+}
+
+const clientsPerPage = 24;
+
 // Helper to get auth headers
 const getAuthHeaders = (): Record<string, string> => {
   const token = typeof window !== "undefined" ? localStorage.getItem("access_token") : null;
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
-function clientsPath(workspaceId: number, clientId?: number) {
+function clientsPath(workspaceId: number, clientId?: number | "search" | "summary") {
   const client = clientId === undefined ? "" : `/${clientId}`;
   return `/api/v1/agency/clients${client}?workspace_id=${workspaceId}`;
 }
@@ -141,8 +150,12 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
   const clientsKey = ["clients", workspaceId];
   const canWrite = useWorkspaceWrite();
   const [searchTerm, setSearchTerm] = useState("");
+  const [page, setPage] = useState(0);
   const query = useSearchParams();
-  useEffect(() => { setSearchTerm(query.get("q") || ""); }, [query]);
+  useEffect(() => {
+    setSearchTerm(query.get("q") || "");
+    setPage(0);
+  }, [query]);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [isLoadingEdit, setIsLoadingEdit] = useState(false);
@@ -167,18 +180,37 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
   const [formBic, setFormBic] = useState("");
   const [formBankName, setFormBankName] = useState("");
 
-  // Fetch clients
-  const { data: clients = [], isLoading } = useQuery<Client[]>({
-    queryKey: clientsKey,
+  const search = searchTerm.trim();
+  const pageQuery = useQuery<{ items: Client[]; has_more: boolean }>({
+    queryKey: [...clientsKey, "page", search, page],
     queryFn: async ({ signal }) => {
-      const res = await workspaceFetch(clientsPath(workspaceId), {
-        headers: getAuthHeaders(),
+      const res = await workspaceFetch(clientsPath(workspaceId, "search"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+        body: JSON.stringify({ search, skip: page * clientsPerPage, limit: clientsPerPage }),
         signal,
       });
-      if (!res.ok) throw new Error("Failed to fetch clients");
+      if (!res.ok) throw new Error("Impossible de charger les clients.");
       return res.json();
     },
   });
+  const summaryQuery = useQuery<ClientDirectorySummary>({
+    queryKey: [...clientsKey, "summary"],
+    queryFn: async ({ signal }) => {
+      const res = await workspaceFetch(clientsPath(workspaceId, "summary"), {
+        headers: getAuthHeaders(),
+        signal,
+      });
+      if (!res.ok) throw new Error("Impossible de charger les totaux.");
+      return res.json();
+    },
+  });
+  const clients = pageQuery.data?.items ?? [];
+  const summary = summaryQuery.data;
+
+  useEffect(() => {
+    if (page > 0 && pageQuery.data?.items.length === 0) setPage(page - 1);
+  }, [page, pageQuery.data]);
 
   // Create client mutation
   const createMutation = useMutation({
@@ -355,22 +387,12 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
     setFormContacts(updated);
   };
 
-  // Filter clients by search term
-  const filteredClients = clients.filter((client) => {
-    const searchLower = searchTerm.toLowerCase();
-    const nameMatch = client.name.toLowerCase().includes(searchLower);
-    const contactMatch = client.contacts?.some(
-      c => c.name?.toLowerCase().includes(searchLower) ||
-           c.email?.toLowerCase().includes(searchLower)
-    );
-    return nameMatch || contactMatch;
-  });
-
   const formatCurrency = (value: number) => {
     return new Intl.NumberFormat("fr-FR", {
       style: "currency",
       currency: "EUR",
-      maximumFractionDigits: 0,
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
     }).format(value);
   };
 
@@ -407,7 +429,7 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
                 <Building2 className="h-5 w-5 text-blue-600" />
               </div>
               <div>
-                <p className="text-2xl font-bold">{clients.length}</p>
+                <p className="text-2xl font-bold">{summary?.client_count ?? "—"}</p>
                 <p className="text-sm text-muted-foreground">Clients</p>
               </div>
             </div>
@@ -421,7 +443,7 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
               </div>
               <div>
                 <p className="text-2xl font-bold">
-                  {clients.reduce((acc, c) => acc + (c.active_projects_count || 0), 0)}
+                  {summary?.active_projects_count ?? "—"}
                 </p>
                 <p className="text-sm text-muted-foreground">Projets actifs</p>
               </div>
@@ -436,7 +458,7 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
               </div>
               <div>
                 <p className="text-2xl font-bold">
-                  {clients.reduce((acc, c) => acc + (c.active_deals_count || 0), 0)}
+                  {summary?.active_deals_count ?? "—"}
                 </p>
                 <p className="text-sm text-muted-foreground">Deals en cours</p>
               </div>
@@ -451,30 +473,39 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
               </div>
               <div>
                 <p className="text-2xl font-bold">
-                  {formatCurrency(
-                    clients.reduce((acc, c) => acc + (c.total_value || 0), 0)
-                  )}
+                  {summary ? formatCurrency(summary.total_value) : "—"}
                 </p>
-                <p className="text-sm text-muted-foreground">Valeur totale</p>
+                <p className="text-sm text-muted-foreground">Valeur des dossiers gagnés</p>
               </div>
             </div>
           </CardContent>
         </Card>
       </div>
+      {summaryQuery.isError && (
+        <div className="flex flex-wrap items-center gap-2 text-sm" role="alert">
+          Impossible de charger les totaux.
+          <Button size="sm" variant="outline" onClick={() => void summaryQuery.refetch()}>Réessayer les totaux</Button>
+        </div>
+      )}
 
       {/* Search */}
       <div className="relative max-w-md">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
         <Input
           placeholder="Rechercher un client..."
+          aria-label="Rechercher un client ou un contact"
+          maxLength={255}
           value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
+          onChange={(e) => {
+            setSearchTerm(e.target.value);
+            setPage(0);
+          }}
           className="pl-10"
         />
       </div>
 
       {/* Clients Grid */}
-      {isLoading ? (
+      {pageQuery.isPending ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3, 4, 5, 6].map((i) => (
             <Card key={i} className="animate-pulse">
@@ -486,13 +517,18 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
             </Card>
           ))}
         </div>
-      ) : filteredClients.length === 0 ? (
+      ) : pageQuery.isError ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm" role="alert">
+          Impossible de charger les clients.
+          <Button size="sm" variant="outline" onClick={() => void pageQuery.refetch()}>Réessayer la liste</Button>
+        </div>
+      ) : clients.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-12">
             <Building2 className="h-12 w-12 text-muted-foreground mb-4" />
             <p className="text-lg font-medium mb-2">Aucun client trouvé</p>
-            {searchTerm && <p className="text-sm text-muted-foreground">Essayez une autre recherche</p>}
-            {!searchTerm && canWrite && (
+            {search && <p className="text-sm text-muted-foreground">Essayez une autre recherche</p>}
+            {!search && canWrite && (
               <Button disabled={isLoadingEdit} onClick={() => setIsCreateOpen(true)}>
                 <Plus className="h-4 w-4 mr-2" />
                 Ajouter un client
@@ -502,7 +538,7 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
         </Card>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredClients.map((client) => {
+          {clients.map((client) => {
             const primaryContact = getPrimaryContact(client);
             return (
               <Card
@@ -613,7 +649,7 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
                         {formatCurrency(client.total_value || 0)}
                       </span>
                       <p className="text-xs text-muted-foreground">
-                        Valeur totale deals
+                        Valeur des dossiers gagnés
                       </p>
                     </div>
                   )}
@@ -622,6 +658,17 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
             );
           })}
         </div>
+      )}
+      {!pageQuery.isError && (page > 0 || pageQuery.data?.has_more) && (
+        <nav className="flex flex-wrap items-center justify-between gap-3" aria-label="Pagination clients">
+          <Button variant="outline" disabled={page === 0 || pageQuery.isFetching} onClick={() => setPage(page - 1)}>
+            Page précédente
+          </Button>
+          <span className="text-sm text-muted-foreground" aria-live="polite">Page {page + 1}</span>
+          <Button variant="outline" disabled={!pageQuery.data?.has_more || pageQuery.isFetching} onClick={() => setPage(page + 1)}>
+            Page suivante
+          </Button>
+        </nav>
       )}
 
       {/* Create/Edit Dialog */}

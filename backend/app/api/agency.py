@@ -3,9 +3,10 @@ Agency Cockpit V2 API - Dashboard, Clients, Deals
 """
 from datetime import datetime, timedelta
 from typing import List, Optional
-from fastapi import Request, APIRouter, Depends, HTTPException, Query
+from fastapi import Request, Response, APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func, and_, or_, case, select
+from sqlalchemy import func, and_, or_, case, select, cast, column
+from sqlalchemy.dialects.postgresql import JSONB
 
 from app.db.session import get_db
 from app.db.models.agency import (
@@ -20,6 +21,7 @@ from app.api.deps import get_current_user, require_workspace_member, get_user_wo
 from app.schemas.agency import (
     # Client
     ClientCreate, ClientUpdate, ClientResponse, ClientListResponse,
+    ClientDirectorySummary, ClientDirectoryQuery, ClientDirectoryPage,
     # Deal
     DealCreate, DealUpdate, DealResponse, DealListResponse,
     # Dashboard
@@ -38,6 +40,7 @@ def require_agency_business(request: Request, workspace=Depends(get_current_work
         raise HTTPException(status_code=403, detail="Radar Business requis")
 
 router = APIRouter(dependencies=[Depends(require_agency_business)], prefix="/agency", tags=["agency-cockpit"])
+client_directory_router = APIRouter(dependencies=[Depends(require_agency_business)], prefix="/agency", tags=["agency-cockpit"])
 
 
 def sync_crm_to_billing(db: Session, crm_client: Client, workspace_id: int, iban: str = None, bic: str = None, bank_name: str = None):
@@ -439,7 +442,7 @@ async def list_clients(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_workspace_member)
 ):
-    """Liste tous les clients du workspace"""
+    """Liste une page de clients de l’espace."""
     # Get workspace_id
     ws_id = get_user_workspace_id(workspace_id, current_user, db)
     
@@ -447,30 +450,113 @@ async def list_clients(
     
     if search:
         query = query.filter(Client.name.ilike(f"%{search}%"))
+    return client_directory_page(db, query.order_by(Client.id), skip, limit).items
+
+
+@client_directory_router.post("/clients/search", response_model=ClientDirectoryPage)
+def search_client_directory(
+    payload: ClientDirectoryQuery,
+    response: Response,
+    workspace=Depends(get_current_workspace),
+    db: Session = Depends(get_db),
+):
+    """Consulte l’annuaire. Le corps de requête garde les coordonnées recherchées hors de l’URL."""
+    response.headers["Cache-Control"] = "no-store"
+    query = db.query(Client).filter(Client.workspace_id == workspace.id)
+    term = payload.search
+    if term:
+        contacts = cast(Client.contacts, JSONB)
+        contact_array = case(
+            (func.jsonb_typeof(contacts) == "array", contacts),
+            else_=cast("[]", JSONB),
+        )
+        entries = func.jsonb_array_elements(contact_array).table_valued(column("value", JSONB))
+        contact_match = (
+            select(1)
+            .select_from(entries)
+            .where(
+                or_(
+                    entries.c.value["name"].astext.icontains(term, autoescape=True),
+                    entries.c.value["email"].astext.icontains(term, autoescape=True),
+                )
+            )
+            .correlate(Client)
+            .exists()
+        )
+        query = query.filter(or_(Client.name.icontains(term, autoescape=True), contact_match))
     
-    clients = query.offset(skip).limit(limit).all()
-    
+    return client_directory_page(
+        db, query.order_by(func.lower(Client.name), Client.id), payload.skip, payload.limit
+    )
+
+
+def client_directory_page(db: Session, query, skip: int, limit: int) -> ClientDirectoryPage:
+    clients = query.offset(skip).limit(limit + 1).all()
+    page_clients = clients[:limit]
+    client_ids = [client.id for client in page_clients]
+    if not client_ids:
+        return ClientDirectoryPage(items=[], has_more=False)
+
+    active_projects = dict(db.execute(
+        select(Project.client_id, func.count(Project.id))
+        .where(Project.client_id.in_(client_ids), Project.status == ProjectStatus.ACTIVE)
+        .group_by(Project.client_id)
+    ).tuples().all())
+    deals = {
+        client_id: (active_deals, won_value)
+        for client_id, active_deals, won_value in db.execute(
+            select(
+                Deal.client_id,
+                func.count(Deal.id).filter(Deal.status.notin_([DealStatus.WON, DealStatus.LOST])),
+                func.coalesce(func.sum(Deal.value).filter(Deal.status == DealStatus.WON), 0),
+            )
+            .where(Deal.client_id.in_(client_ids))
+            .group_by(Deal.client_id)
+        )
+    }
+
     result = []
-    for client in clients:
-        active_deals = db.query(func.count(Deal.id)).filter(
-            Deal.client_id == client.id,
-            Deal.status.notin_([DealStatus.WON, DealStatus.LOST])
-        ).scalar() or 0
-        
-        active_projects = db.query(func.count(Project.id)).filter(
-            Project.client_id == client.id,
-            Project.status == ProjectStatus.ACTIVE
-        ).scalar() or 0
-        
+    for client in page_clients:
+        active_deals, won_value = deals.get(client.id, (0, 0))
         result.append(ClientListResponse(
             id=client.id,
             name=client.name,
             contacts=client.contacts or [],
             active_deals_count=active_deals,
-            active_projects_count=active_projects
+            active_projects_count=active_projects.get(client.id, 0),
+            total_value=won_value,
         ))
     
-    return result
+    return ClientDirectoryPage(items=result, has_more=len(clients) > limit)
+
+
+@router.get("/clients/summary", response_model=ClientDirectorySummary)
+def client_directory_summary(
+    response: Response,
+    workspace=Depends(get_current_workspace),
+    db: Session = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "no-store"
+    client_count = db.scalar(
+        select(func.count(Client.id)).where(Client.workspace_id == workspace.id)
+    )
+    active_projects = db.scalar(
+        select(func.count(Project.id)).select_from(Project).join(Client).where(
+            Client.workspace_id == workspace.id, Project.status == ProjectStatus.ACTIVE
+        )
+    )
+    active_deals, won_value = db.execute(
+        select(
+            func.count(Deal.id).filter(Deal.status.notin_([DealStatus.WON, DealStatus.LOST])),
+            func.coalesce(func.sum(Deal.value).filter(Deal.status == DealStatus.WON), 0),
+        ).select_from(Deal).join(Client).where(Client.workspace_id == workspace.id)
+    ).one()
+    return ClientDirectorySummary(
+        client_count=client_count,
+        active_projects_count=active_projects,
+        active_deals_count=active_deals,
+        total_value=won_value,
+    )
 
 
 @router.post("/clients", response_model=ClientResponse)

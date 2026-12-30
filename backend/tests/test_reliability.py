@@ -103,6 +103,63 @@ def test_client_deletion_preserves_linked_projects_and_deals(
     assert client.get(f"/api/v1/agency/clients/{unused_client.id}", headers=authorization).status_code == 404
 
 
+def test_crm_directory_search_and_totals_cover_the_entire_workspace(
+    client, db_session, actors, headers
+):
+    from app.db.models.agency import Client, Deal, DealStatus, Project, ProjectStatus
+
+    workspace, other_workspace = actors[1]
+    workspace.plan = "business"
+    customers = [Client(workspace_id=workspace.id, name=f"Client {index:02}") for index in range(51)]
+    customers[0].contacts = [{"email": "contactxdernier@example.com"}]
+    customers[50].contacts = [{"name": None, "email": "contact_dernier@example.com"}]
+    other_customer = Client(
+        workspace_id=other_workspace.id,
+        name="Client d’un autre espace",
+        contacts=[{"email": "contact_dernier@example.com"}],
+    )
+    db_session.add_all([*customers, other_customer])
+    db_session.flush()
+    db_session.add_all([
+        Project(name="Actif", client_id=customers[50].id, workspace_id=workspace.id),
+        Project(name="Archivé", client_id=customers[0].id, status=ProjectStatus.ARCHIVED),
+        Deal(title="Gagné", client_id=customers[50].id, status=DealStatus.WON, value=1250.50),
+        Deal(title="Perdu", client_id=customers[0].id, status=DealStatus.LOST, value=9999),
+        Deal(title="En cours", client_id=customers[50].id, value=40),
+        Deal(title="Hors espace", client_id=other_customer.id, status=DealStatus.WON, value=9000),
+    ])
+    db_session.commit()
+    authorization = headers(3)
+    path = "/api/v1/agency/clients"
+
+    legacy = client.get(path, headers=authorization, params={"limit": 50})
+    assert legacy.status_code == 200 and len(legacy.json()) == 50
+
+    first = client.post(path + "/search", headers=authorization, json={"limit": 50})
+    assert first.status_code == 200
+    assert first.headers["Cache-Control"] == "no-store"
+    assert first.json()["has_more"] is True
+    assert [row["id"] for row in first.json()["items"]] == [customer.id for customer in customers[:50]]
+    last = client.post(path + "/search", headers=authorization, json={"skip": 50})
+    assert last.json()["has_more"] is False
+    assert [row["id"] for row in last.json()["items"]] == [customers[50].id]
+
+    search = client.post(path + "/search", headers=authorization, json={"search": "CONTACT_DERNIER"})
+    assert search.status_code == 200, search.text
+    assert [(row["id"], row["total_value"]) for row in search.json()["items"]] == [(customers[50].id, 1250.50)]
+    assert client.post(
+        path + "/search", headers=authorization, params={"workspace_id": other_workspace.id}, json={}
+    ).status_code == 403
+
+    summary = client.get(path + "/summary", headers=authorization)
+    assert summary.status_code == 200, summary.text
+    assert summary.headers["Cache-Control"] == "no-store"
+    assert summary.json() == {
+        "client_count": 51, "active_projects_count": 1,
+        "active_deals_count": 1, "total_value": 1250.50,
+    }
+
+
 def test_seat_limit_is_enforced_when_adding_a_member(client, db_session, actors, headers):
     workspace = actors[1][0]
     workspace.max_seats=2  # Owner and existing viewer already fill the contract.
