@@ -34,6 +34,7 @@ import {
   DialogTitle,
   DialogDescription,
   DialogFooter,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -43,12 +44,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useSubscriptionStore, useWorkspaceWrite } from "@/store/subscriptionStore";
 
 interface ClientContact {
-  name: string;
-  email?: string;
-  phone?: string;
-  role?: string;
+  name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  role?: string | null;
 }
 
 interface Client {
@@ -83,23 +85,67 @@ const getAuthHeaders = (): Record<string, string> => {
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
+function clientsPath(workspaceId: number, clientId?: number) {
+  const client = clientId === undefined ? "" : `/${clientId}`;
+  return `/api/v1/agency/clients${client}?workspace_id=${workspaceId}`;
+}
+
+function ClientContactsDialog({ client }: { client: Client }) {
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button type="button" variant="link" className="min-h-11 p-0">
+          Voir les {client.contacts.length} contacts
+          <span className="sr-only"> de {client.name}</span>
+        </Button>
+      </DialogTrigger>
+      <DialogContent closeLabel="Fermer les contacts" className="max-h-[85dvh] w-[calc(100%-2rem)] overflow-y-auto rounded-xl">
+        <DialogHeader className="pr-7 text-left">
+          <DialogTitle className="break-words">Contacts de {client.name}</DialogTitle>
+        </DialogHeader>
+        <ul className="space-y-3">
+          {client.contacts.map((contact, index) => (
+            <li key={index} className="space-y-1 break-words rounded-xl border p-3 text-sm">
+              <p className="font-medium">{contact.name?.trim() || `Contact ${index + 1}`}</p>
+              {contact.role && <p className="text-muted-foreground">{contact.role}</p>}
+              {contact.email && (
+                <a className="block text-primary underline" href={`mailto:${contact.email}`}>{contact.email}</a>
+              )}
+              {contact.phone && (
+                <a className="block text-primary underline" href={`tel:${contact.phone}`}>{contact.phone}</a>
+              )}
+            </li>
+          ))}
+        </ul>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function ClientsPage() {
+  const workspaceId = useSubscriptionStore(state => state.subscription?.workspace_id);
+
   return (
     <ProtectedRoute>
       <AppLayoutWithOnboarding>
-        <Suspense fallback={<p role="status">Chargement des clients…</p>}><ClientsContent /></Suspense>
+        <Suspense fallback={<p role="status">Chargement des clients…</p>}>
+          {workspaceId !== undefined && <ClientsContent key={workspaceId} workspaceId={workspaceId} />}
+        </Suspense>
       </AppLayoutWithOnboarding>
     </ProtectedRoute>
   );
 }
 
-function ClientsContent() {
+function ClientsContent({ workspaceId }: { workspaceId: number }) {
   const queryClient = useQueryClient();
+  const clientsKey = ["clients", workspaceId];
+  const canWrite = useWorkspaceWrite();
   const [searchTerm, setSearchTerm] = useState("");
   const query = useSearchParams();
   useEffect(() => { setSearchTerm(query.get("q") || ""); }, [query]);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
+  const [isLoadingEdit, setIsLoadingEdit] = useState(false);
   
   // Form state
   const [formName, setFormName] = useState("");
@@ -123,10 +169,11 @@ function ClientsContent() {
 
   // Fetch clients
   const { data: clients = [], isLoading } = useQuery<Client[]>({
-    queryKey: ["clients"],
-    queryFn: async () => {
-      const res = await workspaceFetch(`/api/v1/agency/clients`, {
+    queryKey: clientsKey,
+    queryFn: async ({ signal }) => {
+      const res = await workspaceFetch(clientsPath(workspaceId), {
         headers: getAuthHeaders(),
+        signal,
       });
       if (!res.ok) throw new Error("Failed to fetch clients");
       return res.json();
@@ -147,7 +194,7 @@ function ClientsContent() {
       vat_number?: string | null;
       notes: string | null;
     }) => {
-      const res = await workspaceFetch(`/api/v1/agency/clients`, {
+      const res = await workspaceFetch(clientsPath(workspaceId), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -159,7 +206,7 @@ function ClientsContent() {
       return res.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["clients"] });
+      queryClient.invalidateQueries({ queryKey: clientsKey });
       setIsCreateOpen(false);
       resetForm();
     },
@@ -182,7 +229,7 @@ function ClientsContent() {
         notes: string | null;
       } 
     }) => {
-      const res = await workspaceFetch(`/api/v1/agency/clients/${id}`, {
+      const res = await workspaceFetch(clientsPath(workspaceId, id), {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
@@ -194,7 +241,7 @@ function ClientsContent() {
       return res.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["clients"] });
+      queryClient.invalidateQueries({ queryKey: clientsKey });
       setEditingClient(null);
       resetForm();
     },
@@ -203,7 +250,7 @@ function ClientsContent() {
   // Delete client mutation
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => {
-      const res = await workspaceFetch(`/api/v1/agency/clients/${id}`, {
+      const res = await workspaceFetch(clientsPath(workspaceId, id), {
         method: "DELETE",
         headers: getAuthHeaders(),
       });
@@ -214,7 +261,7 @@ function ClientsContent() {
       }
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["clients"] });
+      queryClient.invalidateQueries({ queryKey: clientsKey });
     },
     onError: (error) => toast.error(error.message),
   });
@@ -235,26 +282,41 @@ function ClientsContent() {
     setFormBankName("");
   };
 
-  const openEditDialog = (client: Client) => {
-    setEditingClient(client);
-    setFormName(client.name);
-    setFormNotes(client.notes || "");
-    setFormContacts(client.contacts?.length ? client.contacts : [{ name: "", email: "", phone: "", role: "" }]);
-    setFormAddressLine1(client.address_line1 || "");
-    setFormAddressLine2(client.address_line2 || "");
-    setFormCity(client.city || "");
-    setFormPostalCode(client.postal_code || "");
-    setFormCountry(client.country || "France");
-    setFormSiret(client.siret || "");
-    setFormVatNumber(client.vat_number || "");
-    setFormIban(""); // IBAN is not pre-filled for security
-    setFormBic(client.bic || "");
-    setFormBankName(client.bank_name || "");
+  const openEditDialog = async (clientId: number) => {
+    if (!canWrite || isLoadingEdit) return;
+    setIsLoadingEdit(true);
+    try {
+      const res = await workspaceFetch(clientsPath(workspaceId, clientId), {
+        headers: getAuthHeaders(),
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error("Impossible de charger la fiche client.");
+      const client: Client = await res.json();
+      setEditingClient(client);
+      setFormName(client.name);
+      setFormNotes(client.notes ?? "");
+      setFormContacts(client.contacts?.length ? client.contacts : [{ name: "", email: "", phone: "", role: "" }]);
+      setFormAddressLine1(client.address_line1 ?? "");
+      setFormAddressLine2(client.address_line2 ?? "");
+      setFormCity(client.city ?? "");
+      setFormPostalCode(client.postal_code ?? "");
+      setFormCountry(client.country ?? "");
+      setFormSiret(client.siret ?? "");
+      setFormVatNumber(client.vat_number ?? "");
+      setFormIban("");
+      setFormBic(client.bic ?? "");
+      setFormBankName(client.bank_name ?? "");
+    } catch {
+      toast.error("Impossible de charger la fiche client.");
+    } finally {
+      setIsLoadingEdit(false);
+    }
   };
 
   const handleSubmit = () => {
+    if (!canWrite) return;
     // Filter out empty contacts
-    const filteredContacts = formContacts.filter(c => c.name.trim() || c.email?.trim() || c.phone?.trim());
+    const filteredContacts = formContacts.filter(c => c.name?.trim() || c.email?.trim() || c.phone?.trim());
     
     const data = {
       name: formName,
@@ -263,7 +325,7 @@ function ClientsContent() {
       address_line2: formAddressLine2 || null,
       city: formCity || null,
       postal_code: formPostalCode || null,
-      country: formCountry || "France",
+      country: formCountry || (editingClient ? null : "France"),
       siret: formSiret || null,
       vat_number: formVatNumber || null,
       iban: formIban || null,
@@ -298,7 +360,7 @@ function ClientsContent() {
     const searchLower = searchTerm.toLowerCase();
     const nameMatch = client.name.toLowerCase().includes(searchLower);
     const contactMatch = client.contacts?.some(
-      c => c.name.toLowerCase().includes(searchLower) || 
+      c => c.name?.toLowerCase().includes(searchLower) ||
            c.email?.toLowerCase().includes(searchLower)
     );
     return nameMatch || contactMatch;
@@ -326,14 +388,14 @@ function ClientsContent() {
             <Building2 className="h-8 w-8 text-primary" />
             Clients
           </h1>
-          <p className="text-muted-foreground mt-1">
-            Gérez votre portefeuille client
-          </p>
+          {canWrite && <p className="text-muted-foreground mt-1">Gérez votre portefeuille client</p>}
         </div>
-        <Button onClick={() => setIsCreateOpen(true)}>
-          <Plus className="h-4 w-4 mr-2" />
-          Nouveau client
-        </Button>
+        {canWrite && (
+          <Button disabled={isLoadingEdit} onClick={() => setIsCreateOpen(true)}>
+            <Plus className="h-4 w-4 mr-2" />
+            Nouveau client
+          </Button>
+        )}
       </div>
 
       {/* Stats */}
@@ -429,13 +491,9 @@ function ClientsContent() {
           <CardContent className="flex flex-col items-center justify-center py-12">
             <Building2 className="h-12 w-12 text-muted-foreground mb-4" />
             <p className="text-lg font-medium mb-2">Aucun client trouvé</p>
-            <p className="text-sm text-muted-foreground mb-4">
-              {searchTerm
-                ? "Essayez une autre recherche"
-                : "Commencez par ajouter votre premier client"}
-            </p>
-            {!searchTerm && (
-              <Button onClick={() => setIsCreateOpen(true)}>
+            {searchTerm && <p className="text-sm text-muted-foreground">Essayez une autre recherche</p>}
+            {!searchTerm && canWrite && (
+              <Button disabled={isLoadingEdit} onClick={() => setIsCreateOpen(true)}>
                 <Plus className="h-4 w-4 mr-2" />
                 Ajouter un client
               </Button>
@@ -468,31 +526,33 @@ function ClientsContent() {
                         )}
                       </div>
                     </div>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={`Actions pour ${client.name}`}>
-                          <MoreVertical className="h-4 w-4" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem onClick={() => openEditDialog(client)}>
-                          <Pencil className="h-4 w-4 mr-2" />
-                          Modifier
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          className="text-destructive"
-                          disabled={deleteMutation.isPending}
-                          onClick={() => {
-                            if (confirm(`Supprimer le client "${client.name}" ?`)) {
-                              deleteMutation.mutate(client.id);
-                            }
-                          }}
-                        >
-                          <Trash2 className="h-4 w-4 mr-2" />
-                          Supprimer
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                    {canWrite && (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={`Actions pour ${client.name}`}>
+                            <MoreVertical className="h-4 w-4" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem disabled={isLoadingEdit} onClick={() => void openEditDialog(client.id)}>
+                            <Pencil className="h-4 w-4 mr-2" />
+                            Modifier
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            className="text-destructive"
+                            disabled={deleteMutation.isPending || isLoadingEdit}
+                            onClick={() => {
+                              if (confirm(`Supprimer le client "${client.name}" ?`)) {
+                                deleteMutation.mutate(client.id);
+                              }
+                            }}
+                          >
+                            <Trash2 className="h-4 w-4 mr-2" />
+                            Supprimer
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-3">
@@ -530,11 +590,8 @@ function ClientsContent() {
                     </div>
                   )}
 
-                  {/* Additional contacts indicator */}
                   {client.contacts && client.contacts.length > 1 && (
-                    <p className="text-xs text-muted-foreground">
-                      +{client.contacts.length - 1} autres contacts
-                    </p>
+                    <ClientContactsDialog client={client} />
                   )}
 
                   {/* Stats badges */}
@@ -569,7 +626,7 @@ function ClientsContent() {
 
       {/* Create/Edit Dialog */}
       <Dialog
-        open={isCreateOpen || !!editingClient}
+        open={canWrite && (isCreateOpen || !!editingClient)}
         onOpenChange={(open) => {
           if (!open) {
             setIsCreateOpen(false);
@@ -632,7 +689,7 @@ function ClientsContent() {
                         <Label htmlFor={`contact-name-${index}`}>Nom complet</Label>
                         <Input
                           id={`contact-name-${index}`}
-                          value={contact.name}
+                          value={contact.name ?? ""}
                           onChange={(e) => updateContact(index, "name", e.target.value)}
                           placeholder="Camille Dupont"
                         />

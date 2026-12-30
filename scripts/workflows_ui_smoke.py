@@ -40,6 +40,14 @@ async def main():
             project_deliverables = []
             fail = True
             can_write = True
+            crm_client = {
+                "id": 5,
+                "name": "TEST Client CRM",
+                "contacts": [
+                    {"name": "Contact principal"},
+                    {"name": None, "email": "second-contact@example.com", "phone": "+33123456789"},
+                ],
+            }
 
             async def api(route):
                 nonlocal fail
@@ -53,8 +61,8 @@ async def main():
                         "workspace_id": 1,
                         "workspace_name": "TEST Workspace",
                         "can_write": can_write,
-                        "plan": "premium",
-                        "plan_display_name": "Radar Premium",
+                        "plan": "business",
+                        "plan_display_name": "Radar Business",
                         "available_features": [
                             "cockpit",
                             "projects",
@@ -62,6 +70,7 @@ async def main():
                             "events",
                             "discovery",
                             "assets",
+                            "clients",
                         ],
                         "max_seats": 10,
                         "current_seats": 1,
@@ -120,6 +129,14 @@ async def main():
                             "url": "/projects/12",
                         }
                     ]
+                elif path == "/api/v1/agency/clients":
+                    assert parse_qs(url.query).get("workspace_id") == ["1"]
+                    assert route.request.method == "GET"
+                    data = [crm_client]
+                elif path == "/api/v1/agency/clients/5":
+                    assert parse_qs(url.query).get("workspace_id") == ["1"]
+                    assert route.request.method == "GET"
+                    data = {**crm_client, "country": "Belgique", "notes": "Notes de recette"}
                 elif path == "/api/v1/agency/projects/12/detail":
                     data = {
                         "id": 12,
@@ -287,8 +304,16 @@ async def main():
             )
             await actions.click(trial=True)
 
+            await page.goto(BASE + "/clients", wait_until="domcontentloaded")
+            await page.get_by_role("button", name="Actions pour TEST Client CRM").click()
+            await page.get_by_role("menuitem", name="Modifier", exact=True).click()
+            editor = page.get_by_role("dialog", name="Modifier le client")
+            await expect(editor.get_by_label("Pays", exact=True)).to_have_value("Belgique")
+            await expect(editor.get_by_label("Notes internes", exact=True)).to_have_value("Notes de recette")
+            await editor.get_by_role("button", name="Annuler", exact=True).click()
+
             can_write = False
-            await page.reload(wait_until="domcontentloaded")
+            await page.goto(BASE + "/projects/12", wait_until="domcontentloaded")
             await expect(page.get_by_text("Lecture seule", exact=True)).to_be_visible()
             await expect(page.get_by_role("button", name="Livrable", exact=True)).to_have_count(0)
             await expect(page.get_by_role("button", name="Créer un lien de validation")).to_have_count(0)
@@ -318,6 +343,20 @@ async def main():
             await expect(page.get_by_role("heading", name="Créer un modèle", exact=True)).to_have_count(0)
             await expect(page.get_by_role("button", name="Utiliser ce modèle", exact=True)).to_have_count(0)
 
+            await page.goto(BASE + "/clients", wait_until="domcontentloaded")
+            await page.get_by_placeholder("Rechercher un client...").fill("second-contact")
+            contacts_button = page.get_by_role("button", name="Voir les 2 contacts de TEST Client CRM")
+            await contacts_button.click()
+            directory = page.get_by_role("dialog", name="Contacts de TEST Client CRM")
+            await expect(directory.get_by_role("link", name="second-contact@example.com")).to_have_attribute(
+                "href", "mailto:second-contact@example.com"
+            )
+            await expect(directory.get_by_role("link", name="+33123456789")).to_have_attribute("href", "tel:+33123456789")
+            await page.keyboard.press("Escape")
+            await expect(contacts_button).to_be_focused()
+            await expect(page.get_by_role("button", name="Actions pour TEST Client CRM")).to_have_count(0)
+            await expect(page.get_by_role("button", name="Nouveau client", exact=True)).to_have_count(0)
+
             await page.goto(
                 BASE + "/review#token=" + "x" * 43, wait_until="networkidle"
             )
@@ -336,7 +375,7 @@ async def main():
             assert not errors, errors
             await context.close()
             print(
-                f"PASS workflows {width}px: templates, event details, scoped search, deliverable creation, read-only view and external review",
+                f"PASS workflows {width}px: templates, event details, scoped search, deliverables, CRM contacts and external review",
                 flush=True,
             )
         await browser.close()
