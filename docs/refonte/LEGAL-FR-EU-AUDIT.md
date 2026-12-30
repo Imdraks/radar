@@ -37,7 +37,7 @@ Pour les artistes et prospects obtenus indirectement : une donnée publique deme
 
 ## Cookies
 
-Les choix sans date, malformés, futurs ou expirés ne constituent pas une autorisation d’analytics. Acceptation et refus ont la même durée de renouvellement de six mois calendaires et des actions de même niveau. Le paramétrage peut être rouvert. Aucun GTM généraliste ni consentement marketing sans finalité active n’est ajouté. Le retrait désactive le consentement Google, nettoie les cookies GA accessibles et recharge si le script était chargé.
+Les choix sans date, malformés, futurs ou expirés ne constituent pas une autorisation d’analytics. Acceptation et refus ont la même durée de renouvellement de six mois calendaires et des actions de même niveau. Le bandeau s’ouvre automatiquement sur l’accueil public et la page des offres lorsque la mesure d’audience est configurée et qu’aucun choix valide n’est enregistré. Les préférences sont accessibles depuis les autres pages. Le retrait désactive la mesure et supprime les cookies GA accessibles au domaine, y compris dans les autres onglets de même origine lorsque le stockage local est disponible.
 
 La conservation locale de la version/date/du choix donne une trace technique limitée : elle ne constitue pas à elle seule une preuve exhaustive pour tous appareils ou tous tiers. Un audit des scripts, embeds, stockage et requêtes de la production réelle reste nécessaire. Google Analytics n’est pas décrit comme anonyme et n’est pas présumé exempté de consentement.
 
