@@ -3,7 +3,7 @@
 import argparse
 import json
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 REQUIRED = (
     "audience",
@@ -33,6 +33,22 @@ REQUIRED = (
     "rightsRequestRetention",
     "contractVersion",
 )
+
+
+def is_public_document_url(value: str) -> bool:
+    if "\\" in value or any(char.isspace() or not char.isprintable() for char in value):
+        return False
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and parsed.username is None
+        and (port is None or port > 0)
+    )
 
 
 def main():
@@ -72,8 +88,8 @@ def main():
         "exportProcedureUrl",
         "transferSafeguardsUrl",
     ):
-        if urlparse(config[key]).scheme != "https":
-            missing.append(key + " (HTTPS required)")
+        if not is_public_document_url(config[key]):
+            missing.append(key + " (absolute HTTPS URL required)")
     if len(config["siret"]) != 14 or not config["siret"].isdigit():
         missing.append("siret (14 digits)")
     if missing:
