@@ -42,6 +42,8 @@ async def main():
             production_writes = []
             inbox_writes = []
             calendar_events = []
+            calendar_authorization = True
+            disconnect_attempts = 0
             fail = True
             can_write = True
             crm_client = {
@@ -54,7 +56,7 @@ async def main():
             }
 
             async def api(route):
-                nonlocal fail
+                nonlocal fail, calendar_authorization, disconnect_attempts
                 url = urlparse(route.request.url)
                 path = url.path
                 status = 200
@@ -72,6 +74,7 @@ async def main():
                             "projects",
                             "production",
                             "calendar",
+                            "leads",
                             "events",
                             "discovery",
                             "assets",
@@ -261,13 +264,40 @@ async def main():
                             {
                                 "id": "drive",
                                 "name": "Google Drive",
-                                "state": "authorization_expired",
+                                "state": "not_configured",
                                 "scope": "mon compte",
+                                "configured": False,
+                                "authorization_stored": False,
+                            },
+                            {
+                                "id": "calendar",
+                                "name": "Google Calendar",
+                                "state": "authorization_expired" if calendar_authorization else "not_connected",
+                                "scope": "mon compte",
+                                "configured": True,
+                                "authorization_stored": calendar_authorization,
                             },
                         ],
                         "observations": [],
                         "jobs": [],
                     }
+                elif path == "/api/v1/workspaces/1":
+                    data = {"id": 1, "name": "TEST Workspace", "owner_user_id": USER["id"], "members": []}
+                elif path == "/api/v1/calendar/google/disconnect":
+                    assert route.request.method == "DELETE"
+                    disconnect_attempts += 1
+                    if disconnect_attempts == 1:
+                        status, data = 503, {"detail": "Stockage des autorisations indisponible"}
+                    else:
+                        calendar_authorization = False
+                        data = {"success": True}
+                elif path == "/api/v1/calendar/google/init":
+                    assert parse_qs(url.query).get("workspace_id") == ["1"]
+                    status, data = 503, {"detail": "Connexion indisponible"}
+                elif path == "/api/v1/calendar/google/status":
+                    data = {"connected": True}
+                elif path == "/api/v1/calendar/google/events":
+                    status, data = 403, {"detail": "Accès Google refusé"}
                 elif path.endswith("/review/resolve"):
                     data = {
                         "name": "TEST Film",
@@ -337,6 +367,28 @@ async def main():
                     "Autorisation expirée · reconnexion possible", exact=True
                 )
             ).to_be_visible()
+            await page.get_by_role("link", name="Gérer Google Drive", exact=True).click()
+            await expect(page.get_by_role("tab", name="Google Drive", exact=True)).to_have_attribute("aria-selected", "true")
+            await expect(page.get_by_text("Configuration requise sur le serveur", exact=True)).to_be_visible()
+            await expect(page.get_by_role("button", name="Connecter Google Drive", exact=True)).to_have_count(0)
+            await page.goto(BASE + "/workspace/settings?tab=calendar&calendar_error=access_denied", wait_until="domcontentloaded")
+            await expect(page.get_by_role("tab", name="Google Calendar", exact=True)).to_have_attribute("aria-selected", "true")
+            await expect(page.get_by_text("Vous avez refusé l’autorisation dans Google.", exact=True)).to_be_visible()
+            assert "calendar_error" not in page.url
+            await page.screenshot(path=str(OUT / f"google-calendar-settings-{width}.png"), full_page=True)
+            disconnect = page.get_by_role("button", name="Déconnecter de Radar", exact=True)
+            await disconnect.click()
+            await expect(page.get_by_text("Impossible de retirer l’autorisation Google Calendar de Radar. Réessayez.", exact=True)).to_be_visible()
+            await expect(disconnect).to_be_enabled()
+            await disconnect.click()
+            await expect(page.get_by_text("Aucune autorisation enregistrée", exact=True)).to_be_visible()
+            await expect(disconnect).to_have_count(0)
+            await page.get_by_role("button", name="Connecter Google Calendar", exact=True).click()
+            await expect(page.get_by_text("Impossible de démarrer la connexion à Google Calendar. Réessayez.", exact=True)).to_be_visible()
+            await page.goto(BASE + "/leads/calendar", wait_until="domcontentloaded")
+            await page.get_by_role("link", name="Vérifier la connexion Google Calendar", exact=True).click()
+            await expect(page.get_by_role("tab", name="Google Calendar", exact=True)).to_have_attribute("aria-selected", "true")
+            await page.goto(BASE + "/integrations", wait_until="domcontentloaded")
             await page.get_by_role(
                 "button", name="Rechercher dans cet espace", exact=True
             ).click()

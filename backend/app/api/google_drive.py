@@ -1,12 +1,11 @@
 """
 Google Drive API - Drive/Docs/Sheets operations for entities
 """
-import secrets
 from datetime import datetime, timedelta
+from time import time
 from typing import Optional, List
 from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, HTTPException, status, Query, File, Form, UploadFile, Request
-from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
@@ -19,11 +18,12 @@ from app.core import integration_oauth
 from app.api.workspace import _user_has_workspace_access
 from app.services.google_workspace import get_google_workspace_service, GoogleAPIError, TokenExpiredError, GOOGLE_WORKSPACE_SCOPES
 from app.core.config import settings
-from app.core.cache import cache_get, cache_set
+from app.core.cache import cache_get
 
 router = APIRouter(prefix="/drive", tags=["google-drive"])
 
 callback_router = APIRouter(prefix="/drive", tags=["google-drive"])
+personal_router = APIRouter(prefix="/drive", tags=["google-drive"])
 
 
 # ============================================================================
@@ -52,7 +52,7 @@ async def init_google_workspace_oauth(
     """
     Initialize Google Workspace OAuth flow with Drive/Docs/Sheets scopes.
     """
-    if not settings.google_client_id:
+    if not integration_oauth.is_configured():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Google OAuth is not configured"
@@ -85,8 +85,9 @@ async def init_google_workspace_oauth(
 
 @callback_router.get("/auth/callback")
 async def google_workspace_callback(
-    code: str,
     state: str,
+    code: Optional[str] = None,
+    error: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
     """
@@ -97,7 +98,11 @@ async def google_workspace_callback(
     
     stored_state = integration_oauth.consume(db, state, 'drive')
     user_id = stored_state['user_id']
-    redirect_path = integration_oauth.safe_redirect(stored_state.get('redirect'))
+    redirect_path = stored_state['redirect']
+    if error or not code:
+        return integration_oauth.return_to_settings(
+            redirect_path, google_error="access_denied" if error == "access_denied" else "connection_failed"
+        )
     redirect_uri = f"{settings.backend_url}/api/v1/drive/auth/callback"
     
     try:
@@ -118,6 +123,8 @@ async def google_workspace_callback(
                 raise ValueError(f"Token exchange failed: {response.text}")
             
             tokens = response.json()
+            if not isinstance(tokens.get("access_token"), str) or not tokens["access_token"].strip():
+                raise ValueError("Google access token missing")
         
         # Get user email from Google
         async with httpx.AsyncClient() as client:
@@ -133,22 +140,18 @@ async def google_workspace_callback(
             {
                 "access_token": tokens.get("access_token"),
                 "refresh_token": tokens.get("refresh_token"),
-                "expires_at": datetime.utcnow().timestamp() + tokens.get("expires_in", 3600),
+                "expires_at": time() + tokens.get("expires_in", 3600),
                 "email": user_info.get("email"),
                 "scopes": tokens.get("scope", "").split(" "),
             },
         )
         
         # Redirect to frontend with success
-        return RedirectResponse(
-            url=f"{settings.frontend_url}{redirect_path}{'&' if '?' in redirect_path else '?'}google_connected=true"
-        )
+        return integration_oauth.return_to_settings(redirect_path, google_connected="true")
         
     except Exception as e:
         # Redirect to frontend with error
-        return RedirectResponse(
-            url=f"{settings.frontend_url}{redirect_path}{'&' if '?' in redirect_path else '?'}google_error=connection_failed"
-        )
+        return integration_oauth.return_to_settings(redirect_path, google_error="connection_failed")
 
 
 @router.get("/auth/status", response_model=ConnectionStatus)
@@ -162,7 +165,7 @@ async def get_workspace_connection_status(
         return ConnectionStatus(connected=False)
     
     # Check if token is expired
-    if tokens.get("expires_at", 0) < datetime.utcnow().timestamp():
+    if tokens.get("expires_at", 0) < time():
         # Token expired - check if we have refresh token
         if not tokens.get("refresh_token"):
             return ConnectionStatus(connected=False)
@@ -175,14 +178,12 @@ async def get_workspace_connection_status(
     )
 
 
-@router.delete("/auth/disconnect")
+@personal_router.delete("/auth/disconnect")
 async def disconnect_google_workspace(
     current_user: User = Depends(get_current_user),
 ):
     """Disconnect Google Workspace integration"""
-    from app.core.cache import cache_delete
-    cache_delete(f"google_workspace_tokens:{current_user.id}")
-    return {"success": True, "message": "Google Workspace disconnected"}
+    return integration_oauth.disconnect(f"google_workspace_tokens:{current_user.id}")
 
 
 # ============================================================================

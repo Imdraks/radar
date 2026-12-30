@@ -2,14 +2,20 @@
 import json
 import secrets
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from fastapi import HTTPException
-from app.core.cache import redis_client
+from fastapi.responses import RedirectResponse
+from app.core.cache import cache_delete, redis_client
+from app.core.config import settings
 from app.core.login_sessions import claims, require_session
 from app.api.deps import resolve_workspace_id
 from app.db.models.user import User
 
 TTL = 600
+
+
+def is_configured():
+    return bool(settings.google_client_id and settings.google_client_secret)
 
 
 def safe_redirect(path):
@@ -18,6 +24,22 @@ def safe_redirect(path):
     if not path.startswith('/') or path.startswith('//') or '\\' in path or parsed.netloc or parsed.scheme or any(ord(c) < 32 for c in path):
         raise HTTPException(422, 'Chemin de retour non autorisé.')
     return path
+
+
+def return_to_settings(path, **result):
+    parsed = urlsplit(safe_redirect(path))
+    params = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True) if key not in result]
+    query = urlencode([*params, *result.items()])
+    destination = urlunsplit(parsed._replace(query=query))
+    return RedirectResponse(url=f"{settings.frontend_url.rstrip('/')}{destination}")
+
+
+def disconnect(key):
+    try:
+        cache_delete(key, strict=True)
+    except Exception:
+        raise HTTPException(503, 'La connexion Google n’a pas pu être retirée de Radar.') from None
+    return {"success": True}
 
 
 def issue(db, user, workspace, request, provider, redirect=None):

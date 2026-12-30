@@ -77,7 +77,7 @@ def invalidate_cache(prefix: str):
         pass
 
 
-def cache_get(key: str) -> Optional[Any]:
+def cache_get(key: str, *, strict: bool = False) -> Optional[Any]:
     """Get value from cache"""
     try:
         cached = redis_client.get(f"cache:{key}")
@@ -85,7 +85,8 @@ def cache_get(key: str) -> Optional[Any]:
             from app.core.credential_cache import decode
             return decode(key, cached)
     except Exception:
-        pass
+        if strict:
+            raise
     return None
 
 
@@ -98,9 +99,29 @@ def cache_set(key: str, value: Any, ttl: int = 300):
         pass
 
 
-def cache_delete(key: str):
+def cache_replace(key: str, previous: Any, value: Any, ttl: int) -> bool:
+    """Update an existing entry only while it still contains the original value."""
+    from app.core.credential_cache import decode, encode
+
+    cache_key = f"cache:{key}"
+    try:
+        with redis_client.pipeline() as transaction:
+            transaction.watch(cache_key)
+            saved = transaction.get(cache_key)
+            if not saved or decode(key, saved) != previous:
+                return False
+            transaction.multi()
+            transaction.setex(cache_key, ttl, encode(key, value))
+            transaction.execute()
+            return True
+    except redis.WatchError:
+        return False
+
+
+def cache_delete(key: str, *, strict: bool = False):
     """Delete value from cache"""
     try:
         redis_client.delete(f"cache:{key}")
     except Exception:
-        pass
+        if strict:
+            raise

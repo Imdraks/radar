@@ -262,7 +262,7 @@ def test_integration_status_never_infers_success_or_exposes_secrets(
 
     monkeypatch.setattr(settings, "spotify_client_id", "TEST-SECRET-ID")
     monkeypatch.setattr(settings, "spotify_client_secret", "TEST-SECRET")
-    monkeypatch.setattr("app.api.integration_status.cache_get", lambda key: None)
+    monkeypatch.setattr("app.api.integration_status.cache_get", lambda key, **kwargs: None)
     assert client.get("/api/v1/integrations/status").status_code == 401
     response = client.get("/api/v1/integrations/status", headers=headers())
     assert response.status_code == 200, response.text
