@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { selectedWorkspace } from "@/store/subscriptionStore";
 import { Button } from "@/components/ui/button";
@@ -24,12 +24,18 @@ type Review = {
   feedback: string | null;
   expires_at: string;
 };
+
+export function productionConnectionsKey(projectId: number) {
+  return ["production-connections", selectedWorkspace(), projectId] as const;
+}
+
 export function ProductionConnections({ projectId }: { projectId: number }) {
+  const cache = useQueryClient();
   const [selected, setSelected] = useState(""),
     [url, setUrl] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  const base = ["production-connections", selectedWorkspace(), projectId];
+  const base = productionConnectionsKey(projectId);
   const links = useQuery<{
     event_id: number | null;
     client_id: number | null;
@@ -48,15 +54,27 @@ export function ProductionConnections({ projectId }: { projectId: number }) {
           `/workbench/projects/${projectId}/reviewable-deliverables`,
         )
       ).data,
+    refetchOnMount: "always",
     retry: false,
   });
+  const selectedDeliverable = deliverables.data?.find((item) => String(item.id) === selected);
+  const selectedId = selectedDeliverable?.id;
   const reviews = useQuery<Review[]>({
-    queryKey: [...base, "reviews", selected],
+    queryKey: [...base, "reviews", selectedId],
     queryFn: async () =>
-      (await api.get(`/workbench/deliverables/${selected}/reviews`)).data,
-    enabled: !!selected,
+      (await api.get(`/workbench/deliverables/${selectedId}/reviews`)).data,
+    enabled: selectedId !== undefined,
     retry: false,
   });
+
+  async function refreshReviewState() {
+    await Promise.all([
+      reviews.refetch(),
+      cache.invalidateQueries({ queryKey: ["project-deliverables", projectId] }),
+      cache.invalidateQueries({ queryKey: ["project-detail", projectId] }),
+    ]);
+  }
+
   return (
     <section className="my-6 space-y-4 rounded-2xl border bg-card p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -91,13 +109,14 @@ export function ProductionConnections({ projectId }: { projectId: number }) {
             clientError(links.error || deliverables.error || reviews.error)}
         </p>
       )}
-      <div className="flex flex-wrap items-end gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
         <div className="min-w-0 flex-1 space-y-2">
           <Label htmlFor="review-deliverable">Livrable à faire valider</Label>
           <select
             id="review-deliverable"
             className="h-10 w-full rounded-xl border bg-background px-3 text-sm"
-            value={selected}
+            value={selectedDeliverable ? selected : ""}
+            disabled={busy}
             onChange={(e) => {
               setSelected(e.target.value);
               setUrl("");
@@ -114,17 +133,18 @@ export function ProductionConnections({ projectId }: { projectId: number }) {
           </select>
         </div>
         <Button
-          disabled={!selected || busy}
+          disabled={!selectedDeliverable?.has_link || busy}
           onClick={async () => {
+            if (!selectedDeliverable?.has_link) return;
             setBusy(true);
             setError("");
             try {
               const r = await api.post(
-                `/workbench/deliverables/${selected}/reviews`,
+                `/workbench/deliverables/${selectedDeliverable.id}/reviews`,
                 { expires_in_days: 7 },
               );
               setUrl(r.data.url);
-              await reviews.refetch();
+              await refreshReviewState();
             } catch (e) {
               setError(clientError(e));
             } finally {
@@ -135,7 +155,7 @@ export function ProductionConnections({ projectId }: { projectId: number }) {
           Créer un lien de validation
         </Button>
       </div>
-      {url && (
+      {url && selectedDeliverable?.has_link && (
         <div className="space-y-2 rounded-xl bg-primary/5 p-4">
           <Label htmlFor="review-url">
             Lien confidentiel à transmettre au client
@@ -166,7 +186,17 @@ export function ProductionConnections({ projectId }: { projectId: number }) {
           </p>
         </div>
       )}
-      {selected &&
+      {selectedDeliverable && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy || reviews.isFetching}
+          onClick={() => void refreshReviewState()}
+        >
+          Actualiser les validations
+        </Button>
+      )}
+      {selectedDeliverable &&
         reviews.data?.map((r) => (
           <div
             key={r.id}
