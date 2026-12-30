@@ -28,6 +28,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AppLayout, ProtectedRoute } from '@/components/layout';
 import { GoogleConnection, type GoogleFeedback, type GoogleProvider } from '@/components/settings/GoogleConnection';
+import { CompanyInfoSection, type WorkspaceCompanyInfo } from '@/components/settings/WorkspaceSettings';
 import { useSubscriptionStore } from '@/store/subscriptionStore';
 import { api } from '@/lib/api';
 import { clientError } from '@/lib/platform-clients';
@@ -68,8 +69,7 @@ interface WorkspaceMember {
   invited_at?: string;
 }
 
-interface Workspace {
-  id: number;
+interface Workspace extends WorkspaceCompanyInfo {
   name: string;
   owner_user_id: number;
   drive_root_folder_id?: string;
@@ -135,7 +135,7 @@ function WorkspaceSettings({ workspaceId }: { workspaceId: number }) {
 
   useEffect(() => {
     const requestedTab = searchParams.get('tab');
-    if (requestedTab && ['general', 'google', 'calendar', 'members'].includes(requestedTab)) {
+    if (requestedTab && ['general', 'billing', 'google', 'calendar', 'members'].includes(requestedTab)) {
       setTab(requestedTab);
     }
     const provider = searchParams.has('calendar_error') || searchParams.has('calendar_connected') ? 'calendar' : 'drive';
@@ -379,6 +379,7 @@ function WorkspaceSettings({ workspaceId }: { workspaceId: number }) {
             <Settings className="h-4 w-4" />
             Général
           </TabsTrigger>
+          <TabsTrigger value="billing">Facturation</TabsTrigger>
           <TabsTrigger value="google" className="gap-2">
             <FolderOpen className="h-4 w-4" />
             Google Drive
@@ -444,6 +445,14 @@ function WorkspaceSettings({ workspaceId }: { workspaceId: number }) {
               )}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="billing">
+          <CompanyInfoSection
+            workspace={workspace}
+            isAdmin={Boolean(isOwnerOrAdmin || user?.is_superuser)}
+            onUpdated={fetchWorkspace}
+          />
         </TabsContent>
 
         {/* Google Drive Settings */}
