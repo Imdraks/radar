@@ -144,6 +144,16 @@ async def main():
                         project_deliverables.append(data)
                     else:
                         data = project_deliverables
+                elif path == "/api/v1/agency/production":
+                    data = {
+                        "columns": [{
+                            "status": "draft",
+                            "label": "Brouillon",
+                            "count": len(project_deliverables),
+                            "items": project_deliverables,
+                        }],
+                        "total_items": len(project_deliverables),
+                    }
                 elif path == "/api/v1/workbench/projects/12/connections":
                     data = {"event_id": 42, "client_id": None, "client_url": None}
                 elif path == "/api/v1/workbench/projects/12/reviewable-deliverables":
@@ -289,6 +299,24 @@ async def main():
                 "href", "https://example.com/affiche"
             )
             await expect(actions).to_have_count(0)
+
+            await page.goto(BASE + "/production", wait_until="domcontentloaded")
+            await expect(page.get_by_role("button", name="Nouveau livrable", exact=True)).to_have_count(0)
+            await expect(page.get_by_role("button", name="Demander validation", exact=True)).to_have_count(0)
+            await expect(page.locator('[draggable="true"]')).to_have_count(0)
+            await actions.click()
+            await expect(page.get_by_role("menuitem", name="Modifier", exact=True)).to_have_count(0)
+            await expect(page.get_by_role("menuitem", name="Changer le statut", exact=True)).to_have_count(0)
+            await page.get_by_role("menuitem", name="Voir détails", exact=True).click()
+            await expect(page.get_by_text("Brouillon", exact=True)).to_have_count(2)
+            await expect(page.get_by_role("link", name="Ouvrir le lien", exact=True)).to_have_attribute(
+                "href", "https://example.com/affiche"
+            )
+
+            await page.goto(BASE + "/templates", wait_until="domcontentloaded")
+            await expect(page.get_by_role("heading", name="TEST Concert", exact=True)).to_be_visible()
+            await expect(page.get_by_role("heading", name="Créer un modèle", exact=True)).to_have_count(0)
+            await expect(page.get_by_role("button", name="Utiliser ce modèle", exact=True)).to_have_count(0)
 
             await page.goto(
                 BASE + "/review#token=" + "x" * 43, wait_until="networkidle"

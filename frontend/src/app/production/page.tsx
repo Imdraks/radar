@@ -20,6 +20,7 @@ import {
 import { RadarSpinner } from '@/components/ui/radar-loader';
 import Link from 'next/link';
 import { AppLayoutWithOnboarding, ProtectedRoute } from "@/components/layout";
+import { useWorkspaceWrite } from "@/store/subscriptionStore";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -83,6 +84,7 @@ export default function ProductionPage() {
 }
 
 function ProductionContent() {
+  const canWrite = useWorkspaceWrite();
   const [data, setData] = useState<ProductionData | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
@@ -149,7 +151,7 @@ function ProductionContent() {
   };
 
   const moveDeliverable = async (item: ProductionItem, newStatus: string) => {
-    if (moving || item.status === newStatus) return;
+    if (!canWrite || moving || item.status === newStatus) return;
     setMoving(true);
     try {
       const token = localStorage.getItem('access_token');
@@ -285,6 +287,9 @@ function ProductionContent() {
     );
   }
 
+  const totalItems = data?.total_items ?? 0;
+  const selectedStatus = data?.columns.find(column => column.status === selectedItem?.status);
+
   return (
     <div className="h-full flex flex-col">
       {/* Header */}
@@ -293,16 +298,18 @@ function ProductionContent() {
           <div>
             <h1 className="text-[28px] font-semibold tracking-tight text-foreground">Production</h1>
             <p className="text-gray-600">
-              {data?.total_items || 0} livrables en cours
+              {totalItems} {totalItems > 1 ? 'livrables' : 'livrable'} en cours
             </p>
           </div>
-          <button
-            onClick={() => setShowAddModal(true)}
-            className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
-          >
-            <Plus className="h-4 w-4" />
-            Nouveau livrable
-          </button>
+          {canWrite && (
+            <button
+              onClick={() => setShowAddModal(true)}
+              className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
+            >
+              <Plus className="h-4 w-4" />
+              Nouveau livrable
+            </button>
+          )}
         </div>
       </div>
 
@@ -313,8 +320,8 @@ function ProductionContent() {
             <div
               key={column.status}
               className="w-80 flex flex-col bg-gray-50 rounded-xl"
-              onDragOver={handleDragOver}
-              onDrop={() => handleDrop(column.status)}
+              onDragOver={canWrite ? handleDragOver : undefined}
+              onDrop={canWrite ? () => handleDrop(column.status) : undefined}
             >
               {/* Column Header */}
               <div className="p-4 border-b border-gray-200">
@@ -332,10 +339,10 @@ function ProductionContent() {
                 {column.items.map((item) => (
                   <div
                     key={item.id}
-                    draggable
-                    onDragStart={() => handleDragStart(item)}
-                    onDragEnd={() => setDraggedItem(null)}
-                    className={`bg-white rounded-lg shadow-sm border p-4 cursor-move hover:shadow-md transition-shadow ${
+                    draggable={canWrite}
+                    onDragStart={canWrite ? () => handleDragStart(item) : undefined}
+                    onDragEnd={canWrite ? () => setDraggedItem(null) : undefined}
+                    className={`bg-white rounded-lg shadow-sm border p-4 hover:shadow-md transition-shadow ${canWrite ? 'cursor-move' : ''} ${
                       item.is_urgent ? 'border-amber-300' : 'border-gray-100'
                     } ${draggedItem?.id === item.id ? 'opacity-50' : ''}`}
                   >
@@ -352,28 +359,32 @@ function ProductionContent() {
                             <Eye className="h-4 w-4 mr-2" />
                             Voir détails
                           </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => handleEditItem(item)}>
-                            <Edit className="h-4 w-4 mr-2" />
-                            Modifier
-                          </DropdownMenuItem>
-                          <DropdownMenuSub>
-                            <DropdownMenuSubTrigger disabled={moving}>Changer le statut</DropdownMenuSubTrigger>
-                            <DropdownMenuSubContent>
-                              {data.columns.filter((target) => target.status !== item.status).map((target) => (
-                                <DropdownMenuItem
-                                  key={target.status}
-                                  onSelect={() => void moveDeliverable(item, target.status)}
-                                >
-                                  {target.label}
-                                </DropdownMenuItem>
-                              ))}
-                            </DropdownMenuSubContent>
-                          </DropdownMenuSub>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem className="text-red-600" onClick={() => handleDeleteItem(item)}>
-                            <Trash2 className="h-4 w-4 mr-2" />
-                            Supprimer
-                          </DropdownMenuItem>
+                          {canWrite && (
+                            <>
+                              <DropdownMenuItem onClick={() => handleEditItem(item)}>
+                                <Edit className="h-4 w-4 mr-2" />
+                                Modifier
+                              </DropdownMenuItem>
+                              <DropdownMenuSub>
+                                <DropdownMenuSubTrigger disabled={moving}>Changer le statut</DropdownMenuSubTrigger>
+                                <DropdownMenuSubContent>
+                                  {data.columns.filter((target) => target.status !== item.status).map((target) => (
+                                    <DropdownMenuItem
+                                      key={target.status}
+                                      onSelect={() => void moveDeliverable(item, target.status)}
+                                    >
+                                      {target.label}
+                                    </DropdownMenuItem>
+                                  ))}
+                                </DropdownMenuSubContent>
+                              </DropdownMenuSub>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem className="text-red-600" onClick={() => handleDeleteItem(item)}>
+                                <Trash2 className="h-4 w-4 mr-2" />
+                                Supprimer
+                              </DropdownMenuItem>
+                            </>
+                          )}
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </div>
@@ -431,7 +442,7 @@ function ProductionContent() {
                     </div>
                     
                     {/* Quick actions */}
-                    {column.status === 'draft' && !item.has_pending_approval && (
+                    {canWrite && column.status === 'draft' && !item.has_pending_approval && (
                       <button
                         onClick={() => requestApproval(item.id)}
                         className="mt-3 w-full text-sm py-1.5 bg-purple-50 text-purple-600 rounded hover:bg-purple-100 transition-colors"
@@ -455,7 +466,7 @@ function ProductionContent() {
       </div>
 
       {/* Add Deliverable Modal */}
-      {showAddModal && (
+      {canWrite && showAddModal && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4">
             <div className="flex items-center justify-between p-4 border-b border-gray-200">
@@ -606,7 +617,7 @@ function ProductionContent() {
                   <label className="block text-sm font-medium text-gray-500">Statut</label>
                   <div className="flex items-center gap-2">
                     <div className={`w-3 h-3 rounded-full ${STATUS_COLORS[selectedItem.status]}`} />
-                    <span className="text-gray-900">{selectedItem.status}</span>
+                    <span className="text-gray-900">{selectedStatus?.label ?? "Statut inconnu"}</span>
                   </div>
                 </div>
               </div>
@@ -633,20 +644,22 @@ function ProductionContent() {
                 </div>
               )}
             </div>
-            <div className="flex justify-end gap-3 p-4 border-t border-gray-200">
-              <button
-                onClick={() => { setShowViewModal(false); handleEditItem(selectedItem); }}
-                className="px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
-              >
-                Modifier
-              </button>
-            </div>
+            {canWrite && (
+              <div className="flex justify-end gap-3 p-4 border-t border-gray-200">
+                <button
+                  onClick={() => { setShowViewModal(false); handleEditItem(selectedItem); }}
+                  className="px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
+                >
+                  Modifier
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {/* Edit Deliverable Modal */}
-      {showEditModal && selectedItem && (
+      {canWrite && showEditModal && selectedItem && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4">
             <div className="flex items-center justify-between p-4 border-b border-gray-200">
