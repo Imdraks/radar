@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppLayout, ProtectedRoute } from '@/components/layout';
@@ -39,22 +39,36 @@ function RequestForm({ workspace, userId, onSaved }: { workspace?: AccountWorksp
   const [kind, setKind] = useState('access');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const submitting = useRef(false);
+  const attempt = useRef<{ path: string; body: string; key: string } | null>(null);
   const workspaceRequest = scope === 'workspace';
   const workspaceUnavailable = workspaceRequest && !workspace;
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (workspaceUnavailable) return;
+    if (workspaceUnavailable || submitting.current) return;
     const element = event.currentTarget;
-    const details = new FormData(element).get('details') || '';
-    const suffix = workspaceRequest && workspace ? '?workspace_id=' + workspace.id : '';
+    const details = String(new FormData(element).get('details') ?? '').trim();
+    const path = workspaceRequest && workspace ? 'requests?workspace_id=' + workspace.id : 'requests';
+    const body = JSON.stringify({ kind, scope, details });
+    const retryMessage = 'La réception n’a pas pu être confirmée. Réessayez avec les mêmes informations pour retrouver la référence de votre demande.';
+    submitting.current = true;
     setBusy(true);
     setMessage('');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 35000);
     try {
-      const result = await (await privacyFetch('requests' + suffix, {
+      if (attempt.current?.path !== path || attempt.current.body !== body) {
+        attempt.current = { path, body, key: crypto.randomUUID() };
+      }
+      const result = await (await privacyFetch(path, {
         method: 'POST',
-        body: JSON.stringify({ kind, scope, details }),
+        headers: { 'Idempotency-Key': attempt.current.key },
+        signal: controller.signal,
+        body,
       })).json();
+      if (!Number.isSafeInteger(result?.id) || result.id <= 0) throw new Error(retryMessage);
+      attempt.current = null;
       setMessage('Demande n°' + result.id + ' enregistrée. Vous pourrez consulter ici la réponse de l’opérateur.');
       element.reset();
       setScope('personal');
@@ -62,8 +76,12 @@ function RequestForm({ workspace, userId, onSaved }: { workspace?: AccountWorksp
       onSaved();
       await cache.invalidateQueries({ queryKey: ['privacy-requests', userId] });
     } catch (error) {
-      setMessage((error as Error).message);
+      setMessage(error instanceof TypeError || error instanceof SyntaxError || controller.signal.aborted
+        ? retryMessage
+        : (error as Error).message);
     } finally {
+      clearTimeout(timeout);
+      submitting.current = false;
       setBusy(false);
     }
   };
