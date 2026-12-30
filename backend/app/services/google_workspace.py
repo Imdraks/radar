@@ -5,12 +5,13 @@ Handles token refresh, retries, and quota management.
 """
 import logging
 from datetime import datetime, timedelta
+from time import time
 from typing import Optional, Dict, Any, List, Tuple
 import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from app.core.config import settings
-from app.core.cache import cache_get, cache_set, cache_delete
+from app.core.cache import cache_get, cache_replace
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +25,6 @@ GOOGLE_WORKSPACE_SCOPES = [
     "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/documents",
     "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/calendar.events",
 ]
 
 # Standard folder structure for workspace
@@ -88,31 +88,10 @@ class GoogleWorkspaceService:
     
     def __init__(self, user_id: int):
         self.user_id = user_id
-        self._access_token: Optional[str] = None
-        self._token_expires_at: Optional[float] = None
     
     # ========================================================================
     # TOKEN MANAGEMENT
     # ========================================================================
-    
-    async def _get_tokens(self) -> Optional[Dict[str, Any]]:
-        """Get stored tokens for user"""
-        # Try cache first (for backward compatibility with calendar tokens)
-        tokens = cache_get(f"google_calendar_tokens:{self.user_id}")
-        if tokens:
-            return tokens
-        
-        # Try workspace tokens (includes Drive scope)
-        tokens = cache_get(f"google_workspace_tokens:{self.user_id}")
-        return tokens
-    
-    async def _save_tokens(self, tokens: Dict[str, Any]) -> None:
-        """Save tokens for user"""
-        cache_set(
-            f"google_workspace_tokens:{self.user_id}",
-            tokens,
-            ttl=86400 * 30  # 30 days
-        )
     
     async def _refresh_token(self, refresh_token: str) -> Dict[str, Any]:
         """Refresh an expired access token"""
@@ -128,46 +107,42 @@ class GoogleWorkspaceService:
             )
             
             if response.status_code != 200:
-                logger.error(f"Token refresh failed: {response.text}")
+                logger.warning("Google token refresh failed with status %s", response.status_code)
                 raise TokenExpiredError("Failed to refresh token", response.status_code)
             
             data = response.json()
             return {
                 "access_token": data.get("access_token"),
-                "expires_at": datetime.utcnow().timestamp() + data.get("expires_in", 3600),
+                "expires_at": time() + data.get("expires_in", 3600),
             }
     
-    async def get_access_token(self) -> str:
+    async def get_access_token(self, *, calendar: bool = False) -> str:
         """
         Get a valid access token, refreshing if needed.
         Raises TokenExpiredError if no valid token available.
         """
-        # Check cached token
-        if self._access_token and self._token_expires_at:
-            if self._token_expires_at > datetime.utcnow().timestamp() + 60:  # 60s buffer
-                return self._access_token
-        
-        # Get stored tokens
-        tokens = await self._get_tokens()
+        token_prefix = "google_calendar_tokens" if calendar else "google_workspace_tokens"
+        key = f"{token_prefix}:{self.user_id}"
+        tokens = cache_get(key, strict=True)
         if not tokens:
             raise TokenExpiredError("No tokens found for user")
         
         # Check if token is expired
         expires_at = tokens.get("expires_at", 0)
-        if expires_at < datetime.utcnow().timestamp() + 60:
+        if expires_at < time() + 60:
             # Try to refresh
             refresh_token = tokens.get("refresh_token")
             if not refresh_token:
                 raise TokenExpiredError("No refresh token available")
             
             new_tokens = await self._refresh_token(refresh_token)
-            tokens.update(new_tokens)
-            await self._save_tokens(tokens)
-        
-        self._access_token = tokens["access_token"]
-        self._token_expires_at = tokens.get("expires_at")
-        
-        return self._access_token
+            updated = {**tokens, **new_tokens}
+            if not updated.get("access_token") or not cache_replace(key, tokens, updated, ttl=86400 * 30):
+                raise TokenExpiredError("Google authorization is no longer available")
+            return updated["access_token"]
+        if not tokens.get("access_token"):
+            raise TokenExpiredError("No access token found for user")
+        return tokens["access_token"]
     
     # ========================================================================
     # HTTP HELPERS
@@ -184,9 +159,11 @@ class GoogleWorkspaceService:
         url: str,
         json: dict = None,
         params: dict = None,
+        *,
+        calendar: bool = False,
     ) -> Dict[str, Any]:
         """Make authenticated request to Google API with retry"""
-        access_token = await self.get_access_token()
+        access_token = await self.get_access_token(calendar=calendar)
         
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.request(
@@ -202,8 +179,6 @@ class GoogleWorkspaceService:
             
             # Handle specific error codes
             if response.status_code == 401:
-                # Token might have expired during request
-                self._access_token = None
                 raise TokenExpiredError("Token expired during request")
             
             if response.status_code == 403:
@@ -598,6 +573,7 @@ class GoogleWorkspaceService:
             "POST",
             f"https://www.googleapis.com/calendar/v3/calendars/{calendar_id}/events",
             json=event_body,
+            calendar=True,
         )
         
         return {
@@ -627,6 +603,7 @@ class GoogleWorkspaceService:
             "PATCH",
             f"https://www.googleapis.com/calendar/v3/calendars/{calendar_id}/events/{event_id}",
             json=body,
+            calendar=True,
         )
         
         return {
@@ -644,6 +621,7 @@ class GoogleWorkspaceService:
             await self._request(
                 "DELETE",
                 f"https://www.googleapis.com/calendar/v3/calendars/{calendar_id}/events/{event_id}",
+                calendar=True,
             )
             return True
         except Exception:
@@ -675,6 +653,7 @@ class GoogleWorkspaceService:
             "GET",
             f"https://www.googleapis.com/calendar/v3/calendars/{calendar_id}/events",
             params=params,
+            calendar=True,
         )
         
         events = []
@@ -706,7 +685,8 @@ class GoogleWorkspaceService:
         result = await self._request(
             "GET",
             "https://www.googleapis.com/calendar/v3/users/me/calendarList",
-            params={"maxResults": 100}
+            params={"maxResults": 100},
+            calendar=True,
         )
         
         return [

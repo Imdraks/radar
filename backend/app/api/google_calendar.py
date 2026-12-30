@@ -2,16 +2,16 @@
 Google Calendar Integration API
 OAuth flow and calendar sync for deadlines
 """
-import secrets
 from datetime import datetime, timedelta
-from typing import Dict, Any, List, Optional
+from time import time
+from typing import List, Optional
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
-from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 import httpx
+from redis.exceptions import RedisError
 
 from app.db import get_db
 from app.db.models.user import User
@@ -19,10 +19,14 @@ from app.db.models.opportunity import Opportunity, OpportunityStatus
 from app.api.deps import get_current_user, get_current_workspace
 from app.core import integration_oauth
 from app.core.config import settings
+from app.core.cache import cache_get
+from app.services.google_workspace import get_google_workspace_service, TokenExpiredError
 
 router = APIRouter(prefix="/calendar/google", tags=["google-calendar"])
 
 callback_router = APIRouter(prefix="/calendar/google", tags=["google-calendar"])
+personal_router = APIRouter(prefix="/calendar/google", tags=["google-calendar"])
+CALENDAR_SETTINGS = "/workspace/settings?tab=calendar"
 
 # Google Calendar API constants
 GOOGLE_CALENDAR_SCOPES = [
@@ -70,13 +74,13 @@ async def init_google_calendar_oauth(
     Initialize Google Calendar OAuth flow.
     Returns the authorization URL to redirect the user to.
     """
-    if not settings.google_client_id:
+    if not integration_oauth.is_configured():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Google OAuth is not configured"
         )
     
-    state = integration_oauth.issue(db, current_user, workspace, request, 'calendar')
+    state = integration_oauth.issue(db, current_user, workspace, request, 'calendar', CALENDAR_SETTINGS)
 
     # Use different redirect URI for calendar (vs login)
     redirect_uri = f"{settings.backend_url}/api/v1/calendar/google/callback"
@@ -98,8 +102,9 @@ async def init_google_calendar_oauth(
 
 @callback_router.get("/callback")
 async def google_calendar_callback(
-    code: str,
     state: str,
+    code: Optional[str] = None,
+    error: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
     """
@@ -108,6 +113,10 @@ async def google_calendar_callback(
     """
     stored_state = integration_oauth.consume(db, state, 'calendar')
     user_id = stored_state['user_id']
+    if error or not code:
+        return integration_oauth.return_to_settings(
+            CALENDAR_SETTINGS, calendar_error="access_denied" if error == "access_denied" else "connection_failed"
+        )
     redirect_uri = f"{settings.backend_url}/api/v1/calendar/google/callback"
     
     try:
@@ -128,6 +137,8 @@ async def google_calendar_callback(
                 raise ValueError(f"Token exchange failed: {response.text}")
             
             tokens = response.json()
+            if not isinstance(tokens.get("access_token"), str) or not tokens["access_token"].strip():
+                raise ValueError("Google access token missing")
         
         # Get user email from Google
         async with httpx.AsyncClient() as client:
@@ -144,21 +155,17 @@ async def google_calendar_callback(
             {
                 "access_token": tokens.get("access_token"),
                 "refresh_token": tokens.get("refresh_token"),
-                "expires_at": datetime.utcnow().timestamp() + tokens.get("expires_in", 3600),
+                "expires_at": time() + tokens.get("expires_in", 3600),
                 "email": user_info.get("email"),
             },
         )
 
         # Redirect to frontend settings page with success
-        return RedirectResponse(
-            url=f"{settings.frontend_url}/settings?tab=calendar&connected=true"
-        )
+        return integration_oauth.return_to_settings(CALENDAR_SETTINGS, calendar_connected="true")
         
     except Exception as e:
         # Redirect to frontend with error
-        return RedirectResponse(
-            url=f"{settings.frontend_url}/settings?tab=calendar&error=google_connection_failed"
-        )
+        return integration_oauth.return_to_settings(CALENDAR_SETTINGS, calendar_error="connection_failed")
 
 
 @router.get("/status", response_model=CalendarConnectionStatus)
@@ -166,30 +173,15 @@ async def get_calendar_status(
     current_user: User = Depends(get_current_user),
 ):
     """Check if user has connected Google Calendar"""
-    from app.core.cache import cache_get
-    
+    try:
+        await calendar_access_token(current_user.id)
+    except HTTPException as error:
+        if error.status_code == 403:
+            return CalendarConnectionStatus(connected=False)
+        raise
     tokens = cache_get(f"google_calendar_tokens:{current_user.id}")
-    
     if not tokens:
         return CalendarConnectionStatus(connected=False)
-    
-    # Check if token is expired
-    if tokens.get("expires_at", 0) < datetime.utcnow().timestamp():
-        # Token expired, try to refresh
-        if tokens.get("refresh_token"):
-            try:
-                new_tokens = await refresh_google_token(tokens["refresh_token"])
-                from app.core.cache import cache_set
-                cache_set(
-                    f"google_calendar_tokens:{current_user.id}",
-                    {**tokens, **new_tokens},
-                    ttl=86400 * 30
-                )
-                tokens = {**tokens, **new_tokens}
-            except Exception:
-                return CalendarConnectionStatus(connected=False)
-        else:
-            return CalendarConnectionStatus(connected=False)
     
     return CalendarConnectionStatus(
         connected=True,
@@ -199,14 +191,12 @@ async def get_calendar_status(
     )
 
 
-@router.delete("/disconnect")
+@personal_router.delete("/disconnect")
 async def disconnect_calendar(
     current_user: User = Depends(get_current_user),
 ):
     """Disconnect Google Calendar integration"""
-    from app.core.cache import cache_delete
-    cache_delete(f"google_calendar_tokens:{current_user.id}")
-    return {"success": True, "message": "Google Calendar disconnected"}
+    return integration_oauth.disconnect(f"google_calendar_tokens:{current_user.id}")
 
 
 # ============================================================================
@@ -225,6 +215,33 @@ class CalendarEventItem(BaseModel):
     location: Optional[str] = None
 
 
+async def calendar_access_token(user_id: int) -> str:
+    try:
+        return await get_google_workspace_service(user_id).get_access_token(calendar=True)
+    except TokenExpiredError:
+        raise HTTPException(403, "Autorisez Google Calendar dans les paramètres de Radar.") from None
+    except (RedisError, httpx.RequestError, ValueError):
+        raise HTTPException(503, "La connexion à Google Calendar est temporairement indisponible.") from None
+
+
+async def read_google_calendar(path: str, user_id: int, params: dict) -> dict:
+    access_token = await calendar_access_token(user_id)
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get(
+                f"https://www.googleapis.com/calendar/v3/{path}",
+                headers={"Authorization": f"Bearer {access_token}"},
+                params=params,
+            )
+        if response.status_code in (401, 403):
+            raise HTTPException(403, "Google Calendar a refusé cet accès. Vérifiez la connexion.")
+        if not response.is_success:
+            raise HTTPException(502, "Google Calendar est temporairement indisponible.")
+        return response.json()
+    except (httpx.RequestError, ValueError):
+        raise HTTPException(502, "Impossible de lire la réponse de Google Calendar.") from None
+
+
 @router.get("/events", response_model=List[CalendarEventItem])
 async def list_calendar_events(
     start_date: Optional[str] = Query(None, description="Start date YYYY-MM-DD"),
@@ -235,50 +252,6 @@ async def list_calendar_events(
     List Google Calendar events within a date range.
     If no dates provided, returns events for the current month + next month.
     """
-    from app.core.cache import cache_get
-    
-    tokens = cache_get(f"google_calendar_tokens:{current_user.id}")
-    
-    # Also check unified google tokens
-    if not tokens:
-        tokens = cache_get(f"google_tokens:{current_user.id}")
-    
-    if not tokens:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Google Calendar non connecté. Veuillez connecter votre compte Google."
-        )
-    
-    access_token = tokens.get("access_token")
-    if not access_token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token Google invalide"
-        )
-    
-    # Check if token is expired and refresh if needed
-    if tokens.get("expires_at", 0) < datetime.utcnow().timestamp():
-        if tokens.get("refresh_token"):
-            try:
-                new_tokens = await refresh_google_token(tokens["refresh_token"])
-                from app.core.cache import cache_set
-                cache_set(
-                    f"google_calendar_tokens:{current_user.id}",
-                    {**tokens, **new_tokens},
-                    ttl=86400 * 30
-                )
-                access_token = new_tokens.get("access_token")
-            except Exception:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Token Google expiré, veuillez vous reconnecter"
-                )
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Token Google expiré"
-            )
-    
     # Default date range: current month + next month
     if start_date:
         time_min = datetime.strptime(start_date, "%Y-%m-%d")
@@ -302,39 +275,23 @@ async def list_calendar_events(
         "maxResults": 250,
     }
     
-    async with httpx.AsyncClient() as client:
-        response = await client.get(
-            "https://www.googleapis.com/calendar/v3/calendars/primary/events",
-            headers={"Authorization": f"Bearer {access_token}"},
-            params=params,
-        )
-        
-        if response.status_code != 200:
-            raise HTTPException(
-                status_code=response.status_code,
-                detail=f"Erreur Google Calendar: {response.text}"
-            )
-        
-        data = response.json()
-        events = []
-        
-        for item in data.get("items", []):
-            start = item.get("start", {})
-            end = item.get("end", {})
-            
-            events.append(CalendarEventItem(
-                id=item["id"],
-                summary=item.get("summary", "Sans titre"),
-                description=item.get("description"),
-                start=start.get("dateTime") or start.get("date", ""),
-                end=end.get("dateTime") or end.get("date", ""),
-                all_day="date" in start,
-                html_link=item.get("htmlLink"),
-                status=item.get("status"),
-                location=item.get("location"),
-            ))
-        
-        return events
+    data = await read_google_calendar("calendars/primary/events", current_user.id, params)
+    events = []
+    for item in data.get("items", []):
+        start = item.get("start", {})
+        end = item.get("end", {})
+        events.append(CalendarEventItem(
+            id=item["id"],
+            summary=item.get("summary", "Sans titre"),
+            description=item.get("description"),
+            start=start.get("dateTime") or start.get("date", ""),
+            end=end.get("dateTime") or end.get("date", ""),
+            all_day="date" in start,
+            html_link=item.get("htmlLink"),
+            status=item.get("status"),
+            location=item.get("location"),
+        ))
+    return events
 
 
 @router.get("/calendars")
@@ -342,43 +299,16 @@ async def list_user_calendars(
     current_user: User = Depends(get_current_user),
 ):
     """List all calendars accessible by the user"""
-    from app.core.cache import cache_get
-    
-    tokens = cache_get(f"google_calendar_tokens:{current_user.id}")
-    if not tokens:
-        tokens = cache_get(f"google_tokens:{current_user.id}")
-    
-    if not tokens:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Google Calendar non connecté"
-        )
-    
-    access_token = tokens.get("access_token")
-    
-    async with httpx.AsyncClient() as client:
-        response = await client.get(
-            "https://www.googleapis.com/calendar/v3/users/me/calendarList",
-            headers={"Authorization": f"Bearer {access_token}"},
-            params={"maxResults": 100},
-        )
-        
-        if response.status_code != 200:
-            raise HTTPException(
-                status_code=response.status_code,
-                detail="Erreur lors de la récupération des calendriers"
-            )
-        
-        data = response.json()
-        return [
-            {
-                "id": cal["id"],
-                "summary": cal.get("summary", ""),
-                "primary": cal.get("primary", False),
-                "background_color": cal.get("backgroundColor"),
-            }
-            for cal in data.get("items", [])
-        ]
+    data = await read_google_calendar("users/me/calendarList", current_user.id, {"maxResults": 100})
+    return [
+        {
+            "id": cal["id"],
+            "summary": cal.get("summary", ""),
+            "primary": cal.get("primary", False),
+            "background_color": cal.get("backgroundColor"),
+        }
+        for cal in data.get("items", [])
+    ]
 
 
 # ============================================================================
@@ -489,30 +419,3 @@ async def sync_single_deadline(
         current_user=current_user,
     )
     return result
-
-
-# ============================================================================
-# HELPERS
-# ============================================================================
-
-async def refresh_google_token(refresh_token: str) -> Dict[str, Any]:
-    """Refresh an expired Google access token"""
-    async with httpx.AsyncClient() as client:
-        response = await client.post(
-            "https://oauth2.googleapis.com/token",
-            data={
-                "client_id": settings.google_client_id,
-                "client_secret": settings.google_client_secret,
-                "refresh_token": refresh_token,
-                "grant_type": "refresh_token",
-            }
-        )
-        
-        if response.status_code != 200:
-            raise ValueError("Failed to refresh token")
-        
-        tokens = response.json()
-        return {
-            "access_token": tokens.get("access_token"),
-            "expires_at": datetime.utcnow().timestamp() + tokens.get("expires_in", 3600),
-        }

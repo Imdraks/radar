@@ -27,6 +27,8 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { opportunitiesApi, googleCalendarApi, GoogleCalendarEvent } from "@/lib/api";
 import { Opportunity } from "@/lib/types";
+import { useAuthStore } from "@/store/auth";
+import { useSubscriptionStore } from "@/store/subscriptionStore";
 import { formatCurrency, getScoreColor } from "@/lib/utils";
 import {
   ChevronLeft,
@@ -138,6 +140,8 @@ function CalendarDay({
 }
 
 export function DeadlinesCalendar() {
+  const workspaceId = useSubscriptionStore(state => state.subscription?.workspace_id);
+  const userId = useAuthStore(state => state.user?.id);
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedDay, setSelectedDay] = useState<{
     date: Date;
@@ -151,9 +155,10 @@ export function DeadlinesCalendar() {
   });
 
   // Check Google Calendar connection status
-  const { data: calendarStatus, isLoading: isLoadingStatus } = useQuery({
-    queryKey: ["google-calendar-status"],
-    queryFn: () => googleCalendarApi.getStatus(),
+  const calendarStatus = useQuery({
+    queryKey: ["google-calendar-status", userId, workspaceId],
+    queryFn: () => googleCalendarApi.getStatus(workspaceId),
+    enabled: userId !== undefined && workspaceId !== undefined,
     retry: false,
   });
 
@@ -162,15 +167,18 @@ export function DeadlinesCalendar() {
   const monthEnd = endOfMonth(currentDate);
 
   // Fetch Google Calendar events if connected
-  const { data: googleEvents, isLoading: isLoadingEvents } = useQuery({
-    queryKey: ["google-calendar-events", format(monthStart, "yyyy-MM-dd"), format(monthEnd, "yyyy-MM-dd")],
-    queryFn: () => googleCalendarApi.listEvents(
+  const calendarEvents = useQuery({
+    queryKey: ["google-calendar-events", userId, workspaceId, format(monthStart, "yyyy-MM-dd"), format(monthEnd, "yyyy-MM-dd")],
+    queryFn: ({ signal }) => googleCalendarApi.listEvents(
       format(monthStart, "yyyy-MM-dd"),
-      format(monthEnd, "yyyy-MM-dd")
+      format(monthEnd, "yyyy-MM-dd"),
+      { workspaceId, signal },
     ),
-    enabled: calendarStatus?.connected === true,
+    enabled: calendarStatus.data?.connected === true && !calendarStatus.isError,
     retry: false,
   });
+  const googleEvents = calendarStatus.data?.connected && !calendarStatus.isError && !calendarEvents.isError
+    ? calendarEvents.data : undefined;
 
   // Extract items from paginated response
   const opportunities = oppData?.items || [];
@@ -249,7 +257,7 @@ export function DeadlinesCalendar() {
   const goToNextMonth = () => setCurrentDate(addMonths(currentDate, 1));
   const goToToday = () => setCurrentDate(new Date());
 
-  const isLoading = isLoadingOpps || isLoadingStatus;
+  const isLoading = isLoadingOpps || calendarStatus.isLoading;
 
   if (isLoading) {
     return (
@@ -263,19 +271,19 @@ export function DeadlinesCalendar() {
     <>
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <CardTitle className="flex items-center gap-2">
               <CalendarIcon className="h-5 w-5" />
               Calendrier des Deadlines
             </CardTitle>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button variant="outline" size="sm" onClick={goToToday}>
                 Aujourd'hui
               </Button>
               <Button variant="outline" size="icon" onClick={goToPreviousMonth}>
                 <ChevronLeft className="h-4 w-4" />
               </Button>
-              <span className="font-medium min-w-[150px] text-center">
+              <span className="font-medium text-center">
                 {format(currentDate, "MMMM yyyy", { locale: fr })}
               </span>
               <Button variant="outline" size="icon" onClick={goToNextMonth}>
@@ -286,11 +294,23 @@ export function DeadlinesCalendar() {
         </CardHeader>
         <CardContent>
           {/* Google Calendar loading indicator */}
-          {isLoadingEvents && calendarStatus?.connected && (
+          {calendarEvents.isLoading && calendarStatus.data?.connected && (
             <div className="flex items-center gap-2 mb-4 text-sm text-muted-foreground">
               <RadarSpinner className="h-4 w-4 animate-spin" />
               Chargement des événements Google Calendar...
             </div>
+          )}
+          {calendarStatus.isError || calendarEvents.isError ? (
+            <p role="alert" className="mb-4 text-sm">
+              Impossible de charger les événements Google.{" "}
+              <Link href="/workspace/settings?tab=calendar" className="text-primary underline">
+                Vérifier la connexion Google Calendar
+              </Link>
+            </p>
+          ) : calendarStatus.data?.connected === false && (
+            <Link href="/workspace/settings?tab=calendar" className="mb-4 inline-block text-sm text-primary underline">
+              Connecter Google Calendar
+            </Link>
           )}
 
           {/* Weekday headers */}

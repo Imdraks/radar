@@ -82,10 +82,10 @@ export default function Integrations() {
                     </p>
                     {["drive", "calendar"].includes(p.id) && (
                       <Link
-                        href="/workspace/settings"
+                        href={p.id === "calendar" ? "/workspace/settings?tab=calendar" : "/workspace/settings?tab=google"}
                         className="inline-block text-sm text-primary underline"
                       >
-                        Gérer la connexion Google
+                        Gérer {p.name}
                       </Link>
                     )}
                   </section>

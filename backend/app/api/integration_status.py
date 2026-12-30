@@ -1,11 +1,13 @@
 """Configuration is not a successful provider request. Expose scoped observations only."""
 
 from datetime import datetime
+from time import time
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from app.api.deps import get_db, get_current_workspace, get_current_user
 from app.core.config import settings
 from app.core.cache import cache_get
+from app.core import integration_oauth
 from app.core.subscription import Feature, effective_features
 from app.db.models.discovery import (
     DiscoveryArtist,
@@ -19,6 +21,7 @@ router = APIRouter(prefix="/integrations")
 
 @router.get("/status")
 def status(
+    include_observations: bool = True,
     db: Session = Depends(get_db),
     ws=Depends(get_current_workspace),
     user=Depends(get_current_user),
@@ -56,29 +59,32 @@ def status(
                     "scope": "plateforme",
                 }
             )
+    google_configured = integration_oauth.is_configured()
     for id, name, key in [
         ("drive", "Google Drive", "google_workspace_tokens"),
         ("calendar", "Google Calendar", "google_calendar_tokens"),
     ]:
+        authorization_stored = False
         try:
-            token = cache_get(f"{key}:{user.id}")
-            state = (
-                "not_connected"
-                if not token
-                else (
-                    "authorization_present"
-                    if token.get("expires_at", 0) > datetime.utcnow().timestamp()
-                    else "authorization_expired"
-                )
-            )
+            token = cache_get(f"{key}:{user.id}", strict=True)
+            authorization_stored = bool(token)
+            if not token:
+                state = "not_connected" if google_configured else "not_configured"
+            elif token.get("expires_at", 0) > time():
+                state = "authorization_present"
+            else:
+                state = "authorization_expired"
         except Exception:
             state = "unknown"
         providers.append(
-            {"id": id, "name": name, "state": state, "scope": "mon compte"}
+            {
+                "id": id, "name": name, "state": state, "scope": "mon compte",
+                "configured": google_configured, "authorization_stored": authorization_stored,
+            }
         )
     observations = []
     jobs = []
-    if Feature.DISCOVERY in features:
+    if include_observations and Feature.DISCOVERY in features:
         snapshots = (
             db.query(DiscoverySnapshot)
             .join(DiscoveryArtist)

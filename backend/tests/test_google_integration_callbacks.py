@@ -1,6 +1,10 @@
 """HTTP-level callbacks: state replaces a bearer header only on the Google return."""
 import json
+import asyncio
 import time
+from contextlib import contextmanager
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import AsyncMock
 import httpx
 import pytest
@@ -13,6 +17,19 @@ class StateStore:
     def __init__(self): self.values = {}
     def setex(self, key, ttl, value): self.values[key] = value; return True
     def getdel(self, key): return self.values.pop(key, None)
+    def get(self, key): return self.values.get(key)
+    def delete(self, key): return int(self.values.pop(key, None) is not None)
+
+    @contextmanager
+    def pipeline(self):
+        queued = []
+        yield SimpleNamespace(
+            watch=lambda key: None,
+            get=self.get,
+            multi=lambda: None,
+            setex=lambda *args: queued.append(args),
+            execute=lambda: [self.setex(*args) for args in queued],
+        )
 
 
 @pytest.fixture
@@ -142,3 +159,166 @@ def test_failed_token_persistence_does_not_claim_connected(client, headers, goog
     assert result.status_code == 307
     assert 'error=' in result.headers['location']
     assert 'connected=true' not in result.headers['location']
+
+
+@pytest.mark.parametrize(
+    ('provider', 'tab', 'error_param'),
+    [('drive', 'google', 'google_error'), ('calendar', 'calendar', 'calendar_error')],
+)
+def test_denied_authorization_returns_to_its_settings_tab(client, headers, google, provider, tab, error_param):
+    init, callback = paths(provider)
+    params = {'redirect': '/workspace/settings?tab=google#drive'} if provider == 'drive' else {}
+    started = client.get(init, headers=headers(), params=params)
+    assert started.status_code == 200
+    state = started.json()['state']
+    denied = {'error': 'access_denied', 'state': state}
+    response = client.get(callback, params=denied, follow_redirects=False)
+    assert response.status_code == 307, response.text
+    redirect = urlsplit(response.headers['location'])
+    assert redirect.path == '/workspace/settings'
+    assert parse_qs(redirect.query) == {'tab': [tab], error_param: ['access_denied']}
+    if provider == 'drive':
+        assert redirect.fragment == 'drive'
+    assert not google[1].post.called
+    assert client.get(callback, params=denied, follow_redirects=False).status_code == 400
+
+
+@pytest.mark.parametrize('provider', ['drive', 'calendar'])
+def test_missing_provider_secret_prevents_starting_oauth(client, headers, google, monkeypatch, provider):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, 'google_client_secret', '')
+    init, _ = paths(provider)
+    assert client.get(init, headers=headers()).status_code == 503
+    assert not google[0].values
+
+
+@pytest.mark.parametrize(
+    ('provider', 'token_prefix', 'path'),
+    [
+        ('drive', 'google_workspace_tokens', '/api/v1/drive/auth/disconnect'),
+        ('calendar', 'google_calendar_tokens', '/api/v1/calendar/google/disconnect'),
+    ],
+)
+def test_observer_can_remove_only_their_own_google_authorization(
+    client, headers, actors, google, monkeypatch, provider, token_prefix, path
+):
+    from app.core.credential_cache import encode
+
+    cache, _ = google
+    observer_id = actors[0][3].id
+    owner_id = actors[0][0].id
+    token = {'access_token': 'fixture-google-token', 'expires_at': time.time() - 1}
+    for user_id in (observer_id, owner_id):
+        key = f'{token_prefix}:{user_id}'
+        cache.setex(f'cache:{key}', 3600, encode(key, token))
+    monkeypatch.setattr('app.core.cache.redis_client', cache)
+
+    authorization = headers(3)
+
+    def connection():
+        response = client.get('/api/v1/integrations/status', headers=authorization)
+        assert response.status_code == 200
+        assert 'fixture-google-token' not in response.text
+        return next(item for item in response.json()['providers'] if item['id'] == provider)
+
+    assert connection()['state'] == 'authorization_expired'
+    assert connection()['authorization_stored'] is True
+    assert client.delete(path).status_code == 401
+    assert client.delete(path, headers=authorization).status_code == 200
+    assert connection()['state'] == 'not_connected'
+    assert f'cache:{token_prefix}:{owner_id}' in cache.values
+    assert client.delete(path, headers=authorization).status_code == 200
+
+    def unavailable(*args):
+        raise ConnectionError('Cache unavailable')
+
+    monkeypatch.setattr(cache, 'get', unavailable)
+    monkeypatch.setattr(cache, 'delete', unavailable)
+    assert connection()['state'] == 'unknown'
+    assert client.delete(path, headers=authorization).status_code == 503
+
+
+def test_google_operations_keep_drive_and_calendar_authorizations_separate(monkeypatch):
+    from app.core.cache import cache_get, cache_set
+    from app.services.google_workspace import GoogleWorkspaceService, TokenExpiredError
+
+    cache = StateStore()
+    monkeypatch.setattr('app.core.cache.redis_client', cache)
+    for token_prefix, token in (
+        ('google_workspace_tokens', 'test-drive-access'),
+        ('google_calendar_tokens', 'test-calendar-access'),
+    ):
+        cache_set(f'{token_prefix}:1', {'access_token': token, 'expires_at': time.time() + 1800})
+    service = GoogleWorkspaceService(1)
+    assert asyncio.run(service.get_access_token()) == 'test-drive-access'
+    assert asyncio.run(service.get_access_token(calendar=True)) == 'test-calendar-access'
+    cache.delete('cache:google_workspace_tokens:1')
+    with pytest.raises(TokenExpiredError):
+        asyncio.run(service.get_access_token())
+    assert asyncio.run(service.get_access_token(calendar=True)) == 'test-calendar-access'
+
+    calendar_key = 'google_calendar_tokens:1'
+    old_token = {'access_token': 'test-old-access', 'refresh_token': 'test-refresh', 'expires_at': 0}
+    cache_set(calendar_key, old_token)
+
+    async def disconnected_during_refresh(_):
+        cache.delete(f'cache:{calendar_key}')
+        return {'access_token': 'test-renewed-access', 'expires_at': time.time() + 1800}
+
+    monkeypatch.setattr(service, '_refresh_token', disconnected_during_refresh)
+    with pytest.raises(TokenExpiredError):
+        asyncio.run(service.get_access_token(calendar=True))
+    assert cache.get(f'cache:{calendar_key}') is None
+
+    cache_set(calendar_key, old_token)
+
+    async def refreshed(_):
+        return {'access_token': 'test-renewed-access', 'expires_at': time.time() + 1800}
+
+    monkeypatch.setattr(service, '_refresh_token', refreshed)
+    assert asyncio.run(service.get_access_token(calendar=True)) == 'test-renewed-access'
+    assert cache_get(calendar_key)['access_token'] == 'test-renewed-access'
+
+
+def test_calendar_read_preserves_radar_session_on_provider_refusal(
+    client, headers, actors, google, monkeypatch
+):
+    from app.core.cache import cache_set
+
+    cache, provider = google
+    monkeypatch.setattr('app.core.cache.redis_client', cache)
+    cache_set(
+        f'google_calendar_tokens:{actors[0][0].id}',
+        {'access_token': 'test-calendar-access', 'expires_at': time.time() + 1800},
+    )
+    params = {'start_date': '2026-07-01', 'end_date': '2026-07-31'}
+    authorization = headers()
+    provider.get.return_value = httpx.Response(200, json={
+        'items': [{
+            'id': 'calendar-event', 'summary': 'Réunion de recette',
+            'start': {'date': '2026-07-06'}, 'end': {'date': '2026-07-07'},
+        }]
+    })
+    response = client.get('/api/v1/calendar/google/events', headers=authorization, params=params)
+    assert response.status_code == 200
+    assert response.json()[0]['summary'] == 'Réunion de recette'
+    provider.get.return_value = httpx.Response(401, text='private-google-error')
+    response = client.get('/api/v1/calendar/google/events', headers=authorization, params=params)
+    assert response.status_code == 403
+    assert 'private-google-error' not in response.text
+    assert client.get('/api/v1/subscription/current', headers=authorization).status_code == 200
+
+
+@pytest.mark.parametrize('provider', ['drive', 'calendar'])
+def test_missing_access_token_never_creates_a_google_authorization(client, headers, google, provider):
+    init, callback = paths(provider)
+    started = client.get(init, headers=headers())
+    google[1].post.return_value = httpx.Response(200, json={'access_token': None})
+    result = client.get(
+        callback, params={'code': 'fixture', 'state': started.json()['state']}, follow_redirects=False
+    )
+    assert result.status_code == 307
+    assert 'connection_failed' in result.headers['location']
+    assert not google[1].get.called
+    assert not google[0].values

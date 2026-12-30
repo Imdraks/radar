@@ -77,7 +77,10 @@ from app.api.market_intelligence import router as market_intelligence_router
 from app.api.analytics_v2 import router as analytics_v2_router
 from app.api.map_calendar import router as map_router, calendar_router
 from app.api.tags_comments import router as tags_router, comments_router, favorites_router
-from app.api.google_calendar import router as google_calendar_router, callback_router as google_calendar_callback_router
+from app.api.google_calendar import (
+    router as google_calendar_router, callback_router as google_calendar_callback_router,
+    personal_router as google_calendar_personal_router,
+)
 
 # ============================================================================
 # AGENCY COCKPIT V2 - New Agency Management System
@@ -98,7 +101,10 @@ from app.api.passkeys import router as passkeys_router
 from app.api.account_setup import router as account_setup_router
 from app.api.platform_sales import router as platform_sales_router
 from app.api.inbox import router as inbox_router
-from app.api.google_drive import router as google_drive_router, callback_router as google_drive_callback_router
+from app.api.google_drive import (
+    router as google_drive_router, callback_router as google_drive_callback_router,
+    personal_router as google_drive_personal_router,
+)
 # ============================================================================
 # SUBSCRIPTION - Plans, Packs & Features
 # ============================================================================
@@ -341,6 +347,7 @@ app.include_router(analytics_v2_router, dependencies=[Depends(get_current_worksp
 app.include_router(map_router, dependencies=[Depends(get_current_workspace), Depends(require_feature(Feature.EVENTS)), Depends(require_workspace_write)], prefix="/api/v1", tags=["Map"])
 app.include_router(calendar_router, dependencies=[Depends(require_workspace_write), Depends(get_current_workspace)], prefix="/api/v1", tags=["Calendar"])
 app.include_router(google_calendar_callback_router, prefix="/api/v1")
+app.include_router(google_calendar_personal_router, prefix="/api/v1")
 app.include_router(google_calendar_router, dependencies=[Depends(require_workspace_write), Depends(get_current_workspace)], prefix="/api/v1", tags=["Google Calendar"])
 app.include_router(tags_router, dependencies=[Depends(require_workspace_write), Depends(get_current_workspace)], prefix="/api/v1", tags=["Tags"])
 app.include_router(comments_router, dependencies=[Depends(require_workspace_write), Depends(get_current_workspace)], prefix="/api/v1", tags=["Comments"])
@@ -366,6 +373,7 @@ app.include_router(account_setup_router, prefix="/api/v1")
 app.include_router(platform_sales_router, prefix="/api/v1")
 app.include_router(inbox_router, dependencies=[Depends(require_workspace_write), Depends(get_current_workspace)], prefix="/api/v1", tags=["Inbox"])
 app.include_router(google_drive_callback_router, prefix="/api/v1")
+app.include_router(google_drive_personal_router, prefix="/api/v1")
 app.include_router(google_drive_router, dependencies=[Depends(require_workspace_write), Depends(get_current_workspace)], prefix="/api/v1", tags=["Google Drive"])
 
 # ============================================================================

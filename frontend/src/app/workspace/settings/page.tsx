@@ -1,7 +1,8 @@
 'use client';
 import { workspaceFetch } from "@/lib/workspace-fetch";
 
-import { useState, useEffect } from 'react';
+import { Suspense, useState, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/store/auth';
 import {
@@ -9,7 +10,6 @@ import {
   Users,
   FolderOpen,
   FileText,
-  Link2,
   Plus,
   Trash2,
   Check,
@@ -18,8 +18,7 @@ import {
   Crown,
   UserMinus,
   Copy,
-  LogIn,
-  CheckCircle2,
+  Calendar,
 } from 'lucide-react';
 import { RadarSpinner } from '@/components/ui/radar-loader';
 import { Button } from '@/components/ui/button';
@@ -27,7 +26,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { api, googleWorkspaceApi } from '@/lib/api';
+import { AppLayout, ProtectedRoute } from '@/components/layout';
+import { GoogleConnection, type GoogleFeedback, type GoogleProvider } from '@/components/settings/GoogleConnection';
+import { useSubscriptionStore } from '@/store/subscriptionStore';
+import { api } from '@/lib/api';
 import { clientError } from '@/lib/platform-clients';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -99,8 +101,24 @@ const roleColors: Record<string, string> = {
 };
 
 export default function WorkspaceSettingsPage() {
+  const workspaceId = useSubscriptionStore(state => state.subscription?.workspace_id);
+  return (
+    <ProtectedRoute>
+      <AppLayout>
+        <Suspense fallback={<p role="status">Chargement des paramètres…</p>}>
+          {workspaceId !== undefined && <WorkspaceSettings key={workspaceId} workspaceId={workspaceId} />}
+        </Suspense>
+      </AppLayout>
+    </ProtectedRoute>
+  );
+}
+
+function WorkspaceSettings({ workspaceId }: { workspaceId: number }) {
   const { user } = useAuthStore();
   const queryClient = useQueryClient();
+  const searchParams = useSearchParams();
+  const [tab, setTab] = useState('general');
+  const [googleFeedback, setGoogleFeedback] = useState<{ provider: GoogleProvider; result: GoogleFeedback } | null>(null);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -109,51 +127,37 @@ export default function WorkspaceSettingsPage() {
   const [inviteRole, setInviteRole] = useState<'admin' | 'member' | 'viewer'>('member');
   const [inviting, setInviting] = useState(false);
   
-  // Google connection state
-  const [googleConnected, setGoogleConnected] = useState(false);
-  const [googleEmail, setGoogleEmail] = useState<string | null>(null);
-  const [checkingGoogle, setCheckingGoogle] = useState(true);
-  const [connectingGoogle, setConnectingGoogle] = useState(false);
-
   // Form state
   const [name, setName] = useState('');
   const [driveRootId, setDriveRootId] = useState('');
   const [briefTemplateId, setBriefTemplateId] = useState('');
   const [reportTemplateId, setReportTemplateId] = useState('');
 
-  // Check Google connection on mount
   useEffect(() => {
-    const checkGoogle = async () => {
-      try {
-        const result = await googleWorkspaceApi.checkGoogleConnection();
-        setGoogleConnected(result.connected);
-        setGoogleEmail(result.email || null);
-      } catch {
-        setGoogleConnected(false);
-      } finally {
-        setCheckingGoogle(false);
-      }
-    };
-    checkGoogle();
-  }, []);
-
-  const handleConnectGoogle = async () => {
-    setConnectingGoogle(true);
-    try {
-      const authUrl = await googleWorkspaceApi.getGoogleAuthUrl('/workspace/settings');
-      window.location.href = authUrl;
-    } catch (err) {
-      toast.error('Erreur lors de la connexion Google');
-      setConnectingGoogle(false);
+    const requestedTab = searchParams.get('tab');
+    if (requestedTab && ['general', 'google', 'calendar', 'members'].includes(requestedTab)) {
+      setTab(requestedTab);
     }
-  };
+    const provider = searchParams.has('calendar_error') || searchParams.has('calendar_connected') ? 'calendar' : 'drive';
+    const prefix = provider === 'calendar' ? 'calendar' : 'google';
+    const error = searchParams.get(`${prefix}_error`);
+    const granted = searchParams.get(`${prefix}_connected`) === 'true';
+    if (!error && !granted) return;
+    const providerTab = provider === 'calendar' ? 'calendar' : 'google';
+    setTab(providerTab);
+    setGoogleFeedback({ provider, result: error ? (error === 'access_denied' ? 'denied' : 'failed') : 'granted' });
+    const url = new URL(window.location.href);
+    for (const key of ['google_error', 'google_connected', 'calendar_error', 'calendar_connected']) {
+      url.searchParams.delete(key);
+    }
+    url.searchParams.set('tab', providerTab);
+    window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+  }, [searchParams]);
 
   const fetchWorkspace = async () => {
     try {
       const token = localStorage.getItem('access_token');
-      const workspaceId = localStorage.getItem('current_workspace_id');
-      if (!workspaceId) throw new Error('Aucun workspace sélectionné');
-      const res = await workspaceFetch(`/api/v1/workspaces/${workspaceId}`, {
+      const res = await workspaceFetch(`/api/v1/workspaces/${workspaceId}?workspace_id=${workspaceId}`, {
         headers: { 'Authorization': `Bearer ${token}` },
       });
       
@@ -174,10 +178,10 @@ export default function WorkspaceSettingsPage() {
 
   useEffect(() => {
     fetchWorkspace();
-  }, []);
+  }, [workspaceId]);
 
   const handleSave = async () => {
-    if (!workspace) return;
+    if (!workspace || !isOwnerOrAdmin) return;
     setSaving(true);
     
     try {
@@ -269,7 +273,7 @@ export default function WorkspaceSettingsPage() {
   };
 
   const handleSetupDrive = async () => {
-    if (!workspace) return;
+    if (!workspace || !isOwnerOrAdmin) return;
     setSaving(true);
     
     try {
@@ -281,11 +285,7 @@ export default function WorkspaceSettingsPage() {
 
       if (res.status === 401) {
         toast.error('Connexion Google requise', {
-          description: 'Veuillez connecter votre compte Google.',
-          action: {
-            label: 'Connecter',
-            onClick: () => window.location.href = '/settings?tab=integrations',
-          },
+          description: 'Connectez Google Drive dans cet onglet, puis réessayez.',
         });
         return;
       }
@@ -373,8 +373,8 @@ export default function WorkspaceSettingsPage() {
         </p>
       </div>
 
-      <Tabs defaultValue="general" className="space-y-6">
-        <TabsList>
+      <Tabs value={tab} onValueChange={setTab} className="space-y-6">
+        <TabsList className="h-auto flex-wrap gap-1">
           <TabsTrigger value="general" className="gap-2">
             <Settings className="h-4 w-4" />
             Général
@@ -382,6 +382,10 @@ export default function WorkspaceSettingsPage() {
           <TabsTrigger value="google" className="gap-2">
             <FolderOpen className="h-4 w-4" />
             Google Drive
+          </TabsTrigger>
+          <TabsTrigger value="calendar" className="gap-2">
+            <Calendar className="h-4 w-4" />
+            Google Calendar
           </TabsTrigger>
           <TabsTrigger value="members" className="gap-2">
             <Users className="h-4 w-4" />
@@ -443,63 +447,8 @@ export default function WorkspaceSettingsPage() {
         </TabsContent>
 
         {/* Google Drive Settings */}
-        <TabsContent value="google">
-          {/* Google Connection Status */}
-          <Card className="mb-6">
-            <CardHeader>
-              <CardTitle>Connexion Google</CardTitle>
-              <CardDescription>
-                Connectez votre compte Google pour utiliser Drive, Docs et Sheets
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              {checkingGoogle ? (
-                <div className="flex items-center gap-2 text-gray-500">
-                  <RadarSpinner className="h-4 w-4 animate-spin" />
-                  Vérification...
-                </div>
-              ) : googleConnected ? (
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="h-10 w-10 rounded-full bg-green-100 flex items-center justify-center">
-                      <CheckCircle2 className="h-5 w-5 text-green-600" />
-                    </div>
-                    <div>
-                      <p className="font-medium text-gray-900">Compte Google connecté</p>
-                      {googleEmail && (
-                        <p className="text-sm text-gray-500">{googleEmail}</p>
-                      )}
-                    </div>
-                  </div>
-                  <Button variant="outline" size="sm" onClick={handleConnectGoogle}>
-                    Reconnecter
-                  </Button>
-                </div>
-              ) : (
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="h-10 w-10 rounded-full bg-gray-100 flex items-center justify-center">
-                      <AlertCircle className="h-5 w-5 text-gray-400" />
-                    </div>
-                    <div>
-                      <p className="font-medium text-gray-900">Compte Google non connecté</p>
-                      <p className="text-sm text-gray-500">
-                        Connectez-vous pour créer des dossiers et documents
-                      </p>
-                    </div>
-                  </div>
-                  <Button onClick={handleConnectGoogle} disabled={connectingGoogle}>
-                    {connectingGoogle ? (
-                      <RadarSpinner className="h-4 w-4 mr-2 animate-spin" />
-                    ) : (
-                      <LogIn className="h-4 w-4 mr-2" />
-                    )}
-                    Connecter Google
-                  </Button>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+        <TabsContent value="google" className="space-y-6">
+          <GoogleConnection provider="drive" workspaceId={workspaceId} feedback={googleFeedback?.provider === 'drive' ? googleFeedback.result : undefined} />
 
           <Card>
             <CardHeader>
@@ -528,7 +477,7 @@ export default function WorkspaceSettingsPage() {
                     >
                       <ExternalLink className="h-4 w-4" />
                     </Button>
-                  ) : (
+                  ) : isOwnerOrAdmin && (
                     <Button onClick={handleSetupDrive} disabled={saving}>
                       {saving ? (
                         <RadarSpinner className="h-4 w-4 animate-spin" />
@@ -612,6 +561,10 @@ export default function WorkspaceSettingsPage() {
               )}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="calendar">
+          <GoogleConnection provider="calendar" workspaceId={workspaceId} feedback={googleFeedback?.provider === 'calendar' ? googleFeedback.result : undefined} />
         </TabsContent>
 
         {/* Members */}

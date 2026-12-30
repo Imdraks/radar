@@ -1442,9 +1442,9 @@ export const googleWorkspaceApi = {
   },
 
   // Get Google auth URL to connect with Drive/Docs/Sheets scopes
-  getGoogleAuthUrl: async (redirectPath?: string): Promise<string> => {
+  getGoogleAuthUrl: async (redirectPath?: string, workspaceId?: number): Promise<string> => {
     const response = await api.get("/drive/auth/init", {
-      params: { redirect: redirectPath || window.location.pathname }
+      params: { redirect: redirectPath || window.location.pathname, workspace_id: workspaceId },
     });
     return response.data.auth_url;
   },
@@ -1705,16 +1705,16 @@ export const googleCalendarApi = {
   /**
    * Get connection status
    */
-  getStatus: async (): Promise<GoogleCalendarStatus> => {
-    const response = await api.get('/calendar/google/status');
+  getStatus: async (workspaceId?: number): Promise<GoogleCalendarStatus> => {
+    const response = await api.get('/calendar/google/status', { params: { workspace_id: workspaceId } });
     return response.data;
   },
 
   /**
    * Get auth URL to connect Google Calendar
    */
-  getAuthUrl: async (): Promise<string> => {
-    const response = await api.get('/calendar/google/init');
+  getAuthUrl: async (workspaceId?: number): Promise<string> => {
+    const response = await api.get('/calendar/google/init', { params: { workspace_id: workspaceId } });
     return response.data.auth_url || response.request.responseURL;
   },
 
@@ -1728,12 +1728,17 @@ export const googleCalendarApi = {
   /**
    * List calendar events
    */
-  listEvents: async (startDate?: string, endDate?: string): Promise<GoogleCalendarEvent[]> => {
-    const params: Record<string, string> = {};
+  listEvents: async (
+    startDate?: string,
+    endDate?: string,
+    options?: { workspaceId?: number; signal?: AbortSignal },
+  ): Promise<GoogleCalendarEvent[]> => {
+    const params: Record<string, string | number> = {};
     if (startDate) params.start_date = startDate;
     if (endDate) params.end_date = endDate;
+    if (options?.workspaceId !== undefined) params.workspace_id = options.workspaceId;
     
-    const response = await api.get('/calendar/google/events', { params });
+    const response = await api.get('/calendar/google/events', { params, signal: options?.signal });
     return response.data;
   },
 
