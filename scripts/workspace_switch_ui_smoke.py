@@ -55,6 +55,7 @@ async def main():
                         + ("A" if selected == "1" else "B"),
                         "plan": "business",
                         "plan_display_name": "Radar Business",
+                        "can_write": True,
                         "available_features": ["cockpit", "projects", "clients"],
                         "max_seats": 3,
                         "current_seats": 1,
@@ -177,10 +178,41 @@ async def main():
             assert [id for path, id in calls if path.endswith("/agency/projects/search")][
                 -1
             ] == "2"
+
+            async def switch_from_another_tab(workspace_id):
+                await page.evaluate(
+                    """id => {
+                        localStorage.setItem('current_workspace_id', id);
+                        window.dispatchEvent(new StorageEvent('storage', {
+                            key: 'current_workspace_id', newValue: id,
+                        }));
+                    }""",
+                    workspace_id,
+                )
+
+            await page.goto(BASE + "/inbox", wait_until="domcontentloaded")
+            capture = page.get_by_placeholder("Capturer une idée...", exact=False)
+            await capture.fill("Espace B #TEST")
+            await expect(page.get_by_role("button", name="#TEST Project B", exact=True)).to_be_visible()
+            await switch_from_another_tab("1")
+            await expect(capture).to_have_value("")
+            async with page.expect_request(
+                lambda request: urlparse(request.url).path.endswith("/agency/projects/search")
+                and parse_qs(urlparse(request.url).query).get("workspace_id") == ["1"]
+                and request.post_data_json["search"] == "TEST A"
+            ):
+                await capture.fill("Espace A #TEST A")
+            await switch_from_another_tab("2")
+            await expect(capture).to_have_value("")
+            await capture.fill("Retour B #TEST")
+            await expect(page.get_by_role("button", name="#TEST Project B", exact=True)).to_be_visible()
+            await page.wait_for_timeout(1700)
+            await expect(page.get_by_role("button", name="#TEST Project A", exact=True)).to_have_count(0)
+            assert [id for path, id in calls if path == "/api/v1/inbox"][-3:] == ["2", "1", "2"]
             assert not errors, errors
             await context.close()
             print(
-                f"PASS workspace switch {width}px: cold B, client-side B/A/B, scoped requests and late A response never shown in B"
+                f"PASS workspace switch {width}px: scoped projects and Inbox, drafts reset, late A response never shown in B"
             )
         await browser.close()
 

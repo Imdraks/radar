@@ -39,6 +39,8 @@ async def main():
             made = []
             project_deliverables = []
             project_writes = []
+            production_writes = []
+            inbox_writes = []
             fail = True
             can_write = True
             crm_client = {
@@ -168,7 +170,21 @@ async def main():
                         "deliverables_count": len(project_deliverables),
                         "deliverables_approved": 0,
                     }
-                    data = {"items": [project], "total": 1} if path.endswith("/search") else project
+                    if path.endswith("/search"):
+                        assert route.request.method == "POST"
+                        assert parse_qs(url.query).get("workspace_id") == ["1"]
+                        term = route.request.post_data_json["search"]
+                        if term == "Projet historique":
+                            data = {
+                                "items": [{**project, "id": 119, "name": "TEST Projet historique"}],
+                                "total": 1,
+                            }
+                        elif term:
+                            data = {"items": [], "total": 0}
+                        else:
+                            data = {"items": [project], "total": 1}
+                    else:
+                        data = project
                 elif path == "/api/v1/agency/projects":
                     if route.request.method == "POST":
                         project_writes.append(route.request.post_data_json)
@@ -184,6 +200,17 @@ async def main():
                         project_deliverables.append(data)
                     else:
                         data = project_deliverables
+                elif path == "/api/v1/agency/deliverables" and route.request.method == "POST":
+                    assert parse_qs(url.query).get("workspace_id") == ["1"]
+                    production_writes.append(route.request.post_data_json)
+                    data = {"id": 23, "status": "draft", **production_writes[-1]}
+                elif path == "/api/v1/inbox":
+                    assert parse_qs(url.query).get("workspace_id") == ["1"]
+                    if route.request.method == "POST":
+                        inbox_writes.append(route.request.post_data_json)
+                        data = {"id": 24}
+                    else:
+                        data = {"items": [], "inbox_count": 0, "triaged_count": 0, "done_count": 0}
                 elif path == "/api/v1/agency/production":
                     selected_project = parse_qs(url.query).get("project_id")
                     production_items = list(project_deliverables)
@@ -360,6 +387,33 @@ async def main():
             await page.get_by_role("button", name="Créer le projet", exact=True).click()
             await expect(page.get_by_text("Projet créé", exact=True)).to_be_visible()
             assert [request["client_id"] for request in project_writes] == [6]
+
+            await page.goto(BASE + "/production", wait_until="domcontentloaded")
+            await page.get_by_role("button", name="Nouveau livrable", exact=True).click()
+            creation = page.get_by_role("dialog", name="Nouveau livrable")
+            await creation.get_by_label("Nom *", exact=True).fill("TEST Livrable historique")
+            project_search = creation.get_by_role("searchbox", name="Rechercher un projet", exact=True)
+            await project_search.fill("Projet historique")
+            project_select = creation.get_by_label("Projet *", exact=True)
+            await expect(project_select.get_by_role("option", name="TEST Projet historique", exact=False)).to_have_count(1)
+            await project_search.press("Enter")
+            await project_select.select_option("119")
+            await project_search.fill("Sans correspondance")
+            await expect(creation.get_by_text("Aucun projet trouvé.", exact=True)).to_be_visible()
+            await expect(project_select).to_have_value("119")
+            await creation.get_by_role("button", name="Créer le livrable", exact=True).click()
+            await expect(creation).to_be_hidden()
+            assert [request["project_id"] for request in production_writes] == [119]
+
+            await page.goto(BASE + "/inbox", wait_until="domcontentloaded")
+            capture = page.get_by_placeholder("Capturer une idée...", exact=False)
+            await capture.fill("Préparer #Projet historique")
+            await page.get_by_role("button", name="#TEST Projet historique", exact=True).click()
+            await expect(capture).to_have_value('Préparer #"TEST Projet historique" ')
+            await page.get_by_role("button", name="Capturer", exact=True).click()
+            await expect(page.get_by_text("Capturé !", exact=True)).to_be_visible()
+            assert [request["text"] for request in inbox_writes] == ['Préparer #"TEST Projet historique" ']
+            assert len(project_writes) == 1
 
             can_write = False
             await page.goto(BASE + "/projects/12", wait_until="domcontentloaded")
