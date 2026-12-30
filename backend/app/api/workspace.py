@@ -19,6 +19,7 @@ from app.schemas.workspace import (
     WorkspaceInviteCreate, WorkspaceInviteResponse, WorkspaceInviteListResponse,
 )
 from app.services.google_workspace import get_google_workspace_service, GoogleAPIError, TokenExpiredError
+from app.services.email_whitelist import available_workspace_invites
 
 def workspace_lifecycle_guard(request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """Legacy membership/Drive URLs must obey the same suspension and first-login gate."""
@@ -942,8 +943,13 @@ async def ensure_workspace_drive_structure(
 # AUTO-ASSIGN WORKSPACE ON LOGIN
 # ============================================================================
 
-def ensure_seat_available(db, workspace_id, user_id):
-    workspace = db.query(Workspace).filter_by(id=workspace_id).with_for_update().one()
+def ensure_seat_available(db, workspace_id, user_id, *, active_only=False):
+    query = db.query(Workspace).filter_by(id=workspace_id)
+    if active_only:
+        query = query.filter(Workspace.is_suspended.is_(False))
+    workspace = query.with_for_update().populate_existing().first()
+    if not workspace:
+        raise HTTPException(status_code=404, detail="Espace indisponible.")
     members = {row.user_id for row in db.query(WorkspaceMember).filter_by(workspace_id=workspace_id).all()}
     members.add(workspace.owner_user_id)
     if user_id not in members and len(members) >= workspace.max_seats:
@@ -958,14 +964,21 @@ def auto_assign_user_to_workspaces(db: Session, user: User) -> List[int]:
     """
     from datetime import datetime
     
-    invites = db.query(WorkspaceInvite).filter(
-        WorkspaceInvite.email == user.email.lower(),
-        WorkspaceInvite.claimed == False
-    ).order_by(WorkspaceInvite.workspace_id).with_for_update().all()
+    invites = (
+        available_workspace_invites(db, user.email)
+        .order_by(WorkspaceInvite.workspace_id)
+        .with_for_update(of=WorkspaceInvite)
+        .all()
+    )
     
     workspace_ids = []
     
     for invite in invites:
+        try:
+            ensure_seat_available(db, invite.workspace_id, user.id, active_only=True)
+        except HTTPException:
+            continue  # Keep the invite pending if the workspace or a seat is unavailable.
+
         # Check if already a member
         existing_member = db.query(WorkspaceMember).filter(
             WorkspaceMember.workspace_id == invite.workspace_id,
@@ -973,10 +986,6 @@ def auto_assign_user_to_workspaces(db: Session, user: User) -> List[int]:
         ).first()
         
         if not existing_member:
-            try:
-                ensure_seat_available(db, invite.workspace_id, user.id)
-            except HTTPException:
-                continue  # Keep the invite pending; do not grant a seat or block login.
             # Add as member
             member = WorkspaceMember(
                 workspace_id=invite.workspace_id,

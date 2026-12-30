@@ -9,7 +9,15 @@ from typing import Tuple, List, Dict, Any
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.db.models.workspace import WorkspaceInvite
+from app.db.models.workspace import Workspace, WorkspaceInvite
+
+
+def available_workspace_invites(db: Session, email: str):
+    return db.query(WorkspaceInvite).join(Workspace).filter(
+        WorkspaceInvite.email == email.strip().lower(),
+        WorkspaceInvite.claimed.is_(False),
+        Workspace.is_suspended.is_(False),
+    )
 
 
 def is_email_allowed(db: Session, email: str) -> Tuple[bool, str]:
@@ -44,12 +52,7 @@ def is_email_allowed(db: Session, email: str) -> Tuple[bool, str]:
             return (True, "domain")
     
     # Check for pending workspace invite
-    invite = db.query(WorkspaceInvite).filter(
-        WorkspaceInvite.email == email,
-        WorkspaceInvite.claimed == False
-    ).first()
-    
-    if invite:
+    if available_workspace_invites(db, email).first():
         return (True, "invite")
     
     # Check if user already exists and has workspace membership
@@ -66,7 +69,6 @@ def is_email_allowed(db: Session, email: str) -> Tuple[bool, str]:
             return (True, "existing_member")
         
         # Check if they're a workspace owner
-        from app.db.models.workspace import Workspace
         workspace = db.query(Workspace).filter(Workspace.owner_user_id == user.id).first()
         if workspace:
             return (True, "workspace_owner")
@@ -79,12 +81,7 @@ def get_pending_invites(db: Session, email: str) -> List[Dict[str, Any]]:
     """
     Get all pending workspace invites for an email.
     """
-    email = email.lower().strip()
-    
-    invites = db.query(WorkspaceInvite).filter(
-        WorkspaceInvite.email == email,
-        WorkspaceInvite.claimed == False
-    ).all()
+    invites = available_workspace_invites(db, email).all()
     
     return [
         {
