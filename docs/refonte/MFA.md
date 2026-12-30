@@ -200,6 +200,8 @@ Pour le SSO (notamment le POST Apple), le callback ne tente pas de lire un cooki
 
 Les deux tables sont exclues des exports de workspace. La tâche de purge existante retire les enregistrements expirés depuis plus de 24 heures. Les libellés affichent seulement le navigateur et le système déduits du User-Agent, qui peut être falsifié : ils ne constituent pas une preuve d’identité.
 
+La tâche quotidienne applique aussi ce seuil aux preuves temporaires d’inscription et de connexion par clé d’accès. Les clés d’accès enregistrées restent gérées séparément dans les paramètres de sécurité.
+
 ### Déploiement et retour arrière
 
 Appliquer `alembic upgrade head` avant le redémarrage coordonné du backend et des workers ; déployer également le frontend. **Les anciens jetons sans `sid` sont refusés : tous les utilisateurs et connecteurs devront se reconnecter une fois.** Sauvegarder la base avant migration. Aucune donnée métier n’est supprimée.

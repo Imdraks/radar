@@ -4,12 +4,15 @@ import base64
 import hashlib
 import json
 import secrets
+from contextlib import nullcontext
+from datetime import datetime, timedelta
+from uuid import UUID
 import cbor2
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives import hashes
 from app.core.security import get_password_hash
-from app.db.models.passkey import PasskeyCredential
+from app.db.models.passkey import PasskeyChallenge, PasskeyCredential
 
 
 def b64(value):
@@ -262,10 +265,6 @@ def test_assertion_rejects_wrong_origin_and_missing_user_verification(
 def test_passkey_expiry_and_nonincreasing_counter_never_issue_tokens(
     client, owner, db_session
 ):
-    from datetime import datetime, timedelta
-    from uuid import UUID
-    from app.db.models.passkey import PasskeyChallenge
-
     user, authorization = owner
     _, key, id = enroll(client, authorization)
     token, options = login_options(client, user.email)
@@ -294,3 +293,40 @@ def test_passkey_expiry_and_nonincreasing_counter_never_issue_tokens(
         },
     )
     assert result.status_code == 401 and "access_token" not in result.json()
+
+
+def test_purge_removes_old_passkey_proofs_and_keeps_valid_login(
+    client, owner, db_session, monkeypatch
+):
+    from app.workers import mfa_tasks
+
+    monkeypatch.setattr(mfa_tasks, "SessionLocal", lambda: nullcontext(db_session))
+
+    user, authorization = owner
+    _, key, credential_id = enroll(client, authorization)
+
+    _, old_options = login_options(client, user.email)
+    _, recent_options = login_options(client, user.email)
+    active_token, active_options = login_options(client, user.email)
+    old_id = UUID(old_options["challenge_id"])
+    recent_id = UUID(recent_options["challenge_id"])
+    now = datetime.utcnow()
+    db_session.get(PasskeyChallenge, old_id).expires_at = now - timedelta(hours=25)
+    db_session.get(PasskeyChallenge, recent_id).expires_at = now - timedelta(hours=23)
+    db_session.commit()
+
+    assert mfa_tasks.purge_expired.run() == {"deleted": 1}
+    assert db_session.query(PasskeyChallenge.id).filter_by(id=old_id).scalar() is None
+    assert db_session.query(PasskeyChallenge.id).filter_by(id=recent_id).scalar() == recent_id
+    assert mfa_tasks.purge_expired.run() == {"deleted": 0}
+
+    response = client.post(
+        "/api/v1/auth/passkeys/authenticate/complete",
+        json={
+            "challenge_token": active_token,
+            "challenge_id": active_options["challenge_id"],
+            "credential": assertion(active_options, key, credential_id),
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert "access_token" in response.json()
