@@ -22,6 +22,8 @@ USER = {
     "is_superuser": False,
 }
 LONG_BILLING_LINE = "Captation-" + "detail" * 12
+LEGACY_PAYMENT_TERMS = "Chèque à réception de la facture"
+CUSTOM_PAYMENT_TERMS = "Virement en deux échéances"
 
 
 async def check_billing_editor(page, width):
@@ -37,6 +39,20 @@ async def check_billing_editor(page, width):
                 sent_box = await page.get_by_role("button", name="Marquer envoyé", exact=True).bounding_box()
                 assert sign_box["x"] + sign_box["width"] <= sent_box["x"]
         await page.get_by_role("button", name="Modifier", exact=True).click()
+        if path == "factures":
+            method = page.get_by_role("combobox", name="Conditions de règlement", exact=True)
+            details = page.get_by_role("textbox", name="Préciser les conditions de règlement", exact=True)
+            await expect(method).to_have_text("Autre")
+            await expect(details).to_have_value(LEGACY_PAYMENT_TERMS)
+            for label in ("Mandat de prélèvement", "Virement", "Paiement en ligne"):
+                await method.click()
+                await page.get_by_role("option", name=label, exact=True).click()
+                await expect(method).to_have_text(label)
+                await expect(details).to_have_count(0)
+            await method.click()
+            await page.get_by_role("option", name="Autre", exact=True).click()
+            await expect(details).to_have_value(LEGACY_PAYMENT_TERMS)
+            await details.fill(CUSTOM_PAYMENT_TERMS)
         table = page.get_by_role("table", name=table_name)
         line = table.get_by_role("row").filter(has_text=LONG_BILLING_LINE)
         await line.scroll_into_view_if_needed()
@@ -70,6 +86,8 @@ async def check_billing_editor(page, width):
         await expect(actions).to_have_count(0)
         await page.reload(wait_until="domcontentloaded")
         await expect(edited).to_be_visible()
+        if path == "factures":
+            await expect(page.get_by_text(CUSTOM_PAYMENT_TERMS, exact=True)).to_be_visible()
         if width == 390 and path == "devis":
             await page.get_by_role("link", name="Faire signer", exact=True).click()
             await page.wait_for_url("**/devis/31/signature")
@@ -149,6 +167,7 @@ async def main():
                     "discount_amount": "0",
                     "total": "216.00",
                     "amount_paid": "0",
+                    "terms": LEGACY_PAYMENT_TERMS if kind == "invoices" else None,
                     "onsite_signature_enabled": kind == "quotes",
                     "items": [{
                         "id": 15, "position": 0, "description": LONG_BILLING_LINE, "quantity": "2.00",
@@ -230,6 +249,9 @@ async def main():
                         assert payload["expected_updated_at"] == document["updated_at"]
                         assert payload["items"][0]["id"] == 15
                         assert payload["items"][0]["description"] == "Captation et montage"
+                        if path.endswith("/invoices/31"):
+                            assert payload["terms"] == CUSTOM_PAYMENT_TERMS
+                            document["terms"] = payload["terms"]
                         document["items"][0].update(payload["items"][0])
                         document["updated_at"] = "2026-11-27T10:00:00"
                     data = document
