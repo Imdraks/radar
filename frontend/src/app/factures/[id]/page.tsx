@@ -1,13 +1,17 @@
 'use client';
 import { InvoiceCorrections } from '@/components/billing/InvoiceCorrections';
 import {InvoiceLegalFields, type InvoiceLegalDetails} from '@/components/billing/InvoiceLegalFields';
+import {
+  BillingDocumentLines, BillingSaveActions, billingDocumentIsDirty, billingDraftTotals,
+  formatBillingAmount as formatCurrency, type BillingLine,
+} from '@/components/billing/BillingDocumentLines';
 import { workspaceFetch } from "@/lib/workspace-fetch";
 
 import { useState, useEffect } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { 
-  FileCheck, ArrowLeft, Edit2, Trash2, Plus, Save, Send, Check, X,
-  Building2, User, Calendar, Clock, CreditCard, AlertTriangle, DollarSign, Pencil,
+  FileCheck, ArrowLeft, Edit2, Plus, Save, Send, Check,
+  Building2, User, Calendar, Clock, CreditCard, AlertTriangle, DollarSign,
   Download, Eye, Cloud, ExternalLink
 } from 'lucide-react';
 import { RadarSpinner } from '@/components/ui/radar-loader';
@@ -18,15 +22,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-  TableFooter,
-} from '@/components/ui/table';
 import {
   Select,
   SelectContent,
@@ -42,19 +37,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Separator } from '@/components/ui/separator';
 import { Progress } from '@/components/ui/progress';
 import { toast } from 'sonner';
-
-interface InvoiceItem {
-  id: number;
-  position: number;
-  description: string;
-  quantity: number;
-  unit: string;
-  unit_price: number;
-  line_total: number;
-}
 
 interface Client {
   id: number;
@@ -91,7 +75,7 @@ interface Invoice {
   payment_method?: string;
   terms?: string;
   notes?: string;
-  items: InvoiceItem[];
+  items: BillingLine[];
   source_quote_id?: number;
   created_at: string;
 }
@@ -157,8 +141,8 @@ export default function InvoiceDetailPage() {
   });
 
   // Local items management (for temporary edits before saving)
-  const [localItems, setLocalItems] = useState<InvoiceItem[]>([]);
-  const [originalItems, setOriginalItems] = useState<InvoiceItem[]>([]);
+  const [localItems, setLocalItems] = useState<BillingLine[]>([]);
+  const [originalItems, setOriginalItems] = useState<BillingLine[]>([]);
   const [nextTempId, setNextTempId] = useState(-1); // IDs négatifs pour les nouveaux items
 
   // Edit item form
@@ -304,7 +288,7 @@ export default function InvoiceDetailPage() {
     }
     
     // Ajouter localement avec un ID temporaire négatif
-    const tempItem: InvoiceItem = {
+    const tempItem: BillingLine = {
       id: nextTempId,
       position: localItems.length,
       description: newItem.description,
@@ -327,7 +311,7 @@ export default function InvoiceDetailPage() {
     toast.success('Ligne supprimée (non enregistrée)');
   };
 
-  const openEditItemDialog = (item: InvoiceItem) => {
+  const openEditItemDialog = (item: BillingLine) => {
     setEditingItemId(item.id);
     setEditItem({
       description: item.description,
@@ -423,10 +407,6 @@ export default function InvoiceDetailPage() {
     }
   };
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' }).format(amount);
-  };
-
   const formatDate = (dateStr: string) => {
     return new Date(dateStr).toLocaleDateString('fr-FR');
   };
@@ -448,6 +428,8 @@ export default function InvoiceDetailPage() {
   }
 
   const isEditable = invoice.status === 'DRAFT';
+  const amounts = editing ? billingDraftTotals(localItems, editForm.tax_rate, editForm.discount_percent) : invoice;
+  const hasChanges = editing && billingDocumentIsDirty(editForm, originalForm, localItems, originalItems);
   const remaining = invoice.credited_at ? 0 : Number(invoice.total) - Number(invoice.amount_paid);
   const paymentProgress = Number(invoice.total) > 0 
     ? (Number(invoice.amount_paid) / Number(invoice.total)) * 100 
@@ -524,10 +506,9 @@ export default function InvoiceDetailPage() {
   };
 
   return (
-    <>
     <ProtectedRoute>
       <AppLayoutWithOnboarding>
-        <div className="p-6 space-y-6">
+        <div className="space-y-6 sm:p-6">
       {/* Header */}
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-4">
         <div className="flex min-w-0 max-w-full items-start gap-4">
@@ -609,6 +590,8 @@ export default function InvoiceDetailPage() {
         </div>
       </div>
 
+      {hasChanges && <BillingSaveActions saving={saving} onCancel={discardEdits} onSave={saveInvoice} />}
+
       {invoice.status === 'DRAFT' && (
         <fieldset disabled={editing} className="min-w-0">
           <InvoiceLegalFields
@@ -623,7 +606,7 @@ export default function InvoiceDetailPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <InvoiceCorrections invoiceId={invoice.id} status={invoice.status} credited={!!invoice.credited_at} onChanged={fetchInvoice}/>
       {/* Main Content */}
-        <div className="lg:col-span-2 space-y-6">
+        <div className="min-w-0 space-y-6 lg:col-span-2">
           {/* Invoice Info */}
           {editing ? (
             <Card>
@@ -744,133 +727,18 @@ export default function InvoiceDetailPage() {
           )}
 
           {/* Items Table */}
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <CardTitle>Lignes de la facture</CardTitle>
-                {editing && (
-                  <Button size="sm" onClick={() => setShowAddItemDialog(true)}>
-                    <Plus className="h-4 w-4 mr-2" />
-                    Ajouter une ligne
-                  </Button>
-                )}
-              </div>
-            </CardHeader>
-            <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-[50%]">Description</TableHead>
-                    <TableHead className="text-right">Qté</TableHead>
-                    <TableHead>Unité</TableHead>
-                    <TableHead className="text-right">Prix unit.</TableHead>
-                    <TableHead className="text-right">Total</TableHead>
-                    {editing && <TableHead className="w-[100px]"></TableHead>}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {localItems.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={editing ? 6 : 5} className="text-center py-8 text-gray-500">
-                        Aucune ligne. Ajoutez des prestations à la facture.
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    localItems.map((item) => (
-                      <TableRow key={item.id}>
-                        <TableCell>{item.description}</TableCell>
-                        <TableCell className="text-right">{item.quantity}</TableCell>
-                        <TableCell>{item.unit}</TableCell>
-                        <TableCell className="text-right">{formatCurrency(Number(item.unit_price))}</TableCell>
-                        <TableCell className="text-right font-medium">{formatCurrency(Number(item.line_total))}</TableCell>
-                        {editing && (
-                          <TableCell>
-                            <div className="flex gap-1">
-                              <Button 
-                                variant="ghost" 
-                                size="icon"
-                                aria-label="Modifier la ligne"
-                                onClick={() => openEditItemDialog(item)}
-                                className="text-blue-600 hover:text-blue-700"
-                              >
-                                <Pencil className="h-4 w-4" />
-                              </Button>
-                              <Button 
-                                variant="ghost" 
-                                size="icon"
-                                aria-label="Supprimer la ligne"
-                                onClick={() => deleteItem(item.id)}
-                                className="text-red-600 hover:text-red-700"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </Button>
-                            </div>
-                          </TableCell>
-                        )}
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-                {localItems.length > 0 && (
-                  <TableFooter>
-                    {(() => {
-                      // Calculer les totaux locaux
-                      const localSubtotal = localItems.reduce((sum, item) => sum + (Number(item.line_total) || 0), 0);
-                      const taxRate = editing ? (parseFloat(editForm.tax_rate) || 0) : (invoice.tax_rate || 0);
-                      const discountPercent = editing ? (parseFloat(editForm.discount_percent) || 0) : (invoice.discount_percent || 0);
-                      const discountAmount = localSubtotal * (discountPercent / 100);
-                      const taxableAmount = localSubtotal - discountAmount;
-                      const taxAmount = taxableAmount * (taxRate / 100);
-                      const total = taxableAmount + taxAmount;
-                      
-                      return (
-                        <>
-                          <TableRow>
-                            <TableCell colSpan={editing ? 4 : 3} className="text-right font-medium">
-                              Sous-total HT
-                            </TableCell>
-                            <TableCell className="text-right font-medium">
-                              {formatCurrency(localSubtotal)}
-                            </TableCell>
-                            {editing && <TableCell />}
-                          </TableRow>
-                          {discountAmount > 0 && (
-                            <TableRow>
-                              <TableCell colSpan={editing ? 4 : 3} className="text-right text-red-600">
-                                Remise ({discountPercent}%)
-                              </TableCell>
-                              <TableCell className="text-right text-red-600">
-                                -{formatCurrency(discountAmount)}
-                              </TableCell>
-                              {editing && <TableCell />}
-                            </TableRow>
-                          )}
-                          <TableRow>
-                            <TableCell colSpan={editing ? 4 : 3} className="text-right">
-                              TVA ({taxRate}%)
-                            </TableCell>
-                            <TableCell className="text-right">
-                              {formatCurrency(taxAmount)}
-                            </TableCell>
-                            {editing && <TableCell />}
-                          </TableRow>
-                          <TableRow className="bg-gray-50 dark:bg-gray-800">
-                            <TableCell colSpan={editing ? 4 : 3} className="text-right font-bold text-lg">
-                              Total TTC
-                            </TableCell>
-                            <TableCell className="text-right font-bold text-lg">
-                              {formatCurrency(total)}
-                            </TableCell>
-                            {editing && <TableCell />}
-                          </TableRow>
-                        </>
-                      );
-                    })()}
-                  </TableFooter>
-                )}
-              </Table>
-            </CardContent>
-          </Card>
+          <BillingDocumentLines
+            title="Lignes de la facture"
+            emptyMessage="Ajoutez une ligne pour détailler la facture."
+            lines={localItems}
+            amounts={amounts}
+            editor={editing ? {
+              add: () => setShowAddItemDialog(true),
+              edit: openEditItemDialog,
+              remove: deleteItem,
+              saving,
+            } : undefined}
+          />
         </div>
 
         {/* Sidebar */}
@@ -1210,62 +1078,5 @@ export default function InvoiceDetailPage() {
       </AppLayoutWithOnboarding>
     </ProtectedRoute>
     
-    {/* Popup de sauvegarde flottant - complètement en dehors de tout layout */}
-    {(() => {
-      // Détecter si les items ont changé
-      const itemsChanged = () => {
-        if (localItems.length !== originalItems.length) return true;
-        for (const local of localItems) {
-          const orig = originalItems.find(o => o.id === local.id);
-          if (!orig) return true;
-          if (
-            orig.description !== local.description ||
-            orig.quantity !== local.quantity ||
-            orig.unit !== local.unit ||
-            orig.unit_price !== local.unit_price
-          ) return true;
-        }
-        return false;
-      };
-      
-      // Détecter si des modifications ont été faites
-      const hasChanges = editing && (
-        editForm.title !== originalForm.title ||
-        editForm.description !== originalForm.description ||
-        editForm.client_id !== originalForm.client_id ||
-        editForm.due_date !== originalForm.due_date ||
-        editForm.tax_rate !== originalForm.tax_rate ||
-        editForm.discount_percent !== originalForm.discount_percent ||
-        editForm.terms !== originalForm.terms ||
-        editForm.notes !== originalForm.notes ||
-        itemsChanged()
-      );
-      
-      if (!hasChanges) return null;
-      
-      return (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[9999]" style={{ position: 'fixed' }}>
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl px-5 py-3 flex items-center gap-3" style={{ border: '2px solid #E5E7EB' }}>
-            <button
-              onClick={discardEdits}
-              disabled={saving}
-              className="flex items-center gap-2 px-5 py-2.5 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors font-medium"
-            >
-              <X className="h-4 w-4" />
-              Annuler
-            </button>
-            <button
-              onClick={saveInvoice}
-              disabled={saving}
-              className="flex items-center gap-2 px-5 py-2.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg font-medium transition-colors disabled:opacity-50"
-            >
-              <Save className="h-4 w-4" />
-              {saving ? 'Enregistrement...' : 'Enregistrer'}
-            </button>
-          </div>
-        </div>
-      );
-    })()}
-    </>
   );
 }
