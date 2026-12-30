@@ -1,6 +1,5 @@
 """SEPA Core one-off mandate documents. This service only prepares evidence."""
 
-import re
 from io import BytesIO
 from xml.sax.saxutils import escape
 
@@ -20,15 +19,6 @@ def uses_sepa_mandate(terms: str | None) -> bool:
     return (terms or "").strip().casefold() in {
         "mandat de prélèvement", "mandat de prélèvement sepa",
     }
-
-
-def valid_iban(iban: str) -> bool:
-    if not re.fullmatch(r"[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}", iban):
-        return False
-    if iban.startswith("FR") and len(iban) != 27:
-        return False
-    digits = "".join(c if c.isdigit() else str(ord(c) - 55) for c in iban[4:] + iban[:4])
-    return int(digits) % 97 == 1
 
 
 def mandate_authorization(creditor: str) -> str:

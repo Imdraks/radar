@@ -2,7 +2,7 @@
 import { useSearchParams } from "next/navigation";
 import { workspaceFetch } from "@/lib/workspace-fetch";
 
-import { useState, useEffect, Suspense } from "react";
+import { useState, useEffect, useRef, Suspense } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -100,6 +100,15 @@ function clientsPath(workspaceId: number, clientId?: number | "summary") {
   return `/api/v1/agency/clients${client}?workspace_id=${workspaceId}`;
 }
 
+async function readSavedClient(response: Response, fallback: string): Promise<Client> {
+  if (response.ok) return response.json();
+  const error = await response.json().catch(() => null);
+  if (response.status === 422 && error?.detail?.field === "iban" && typeof error.detail.message === "string") {
+    throw new Error(error.detail.message, { cause: "iban" });
+  }
+  throw new Error(fallback);
+}
+
 function ClientContactsDialog({ client }: { client: Client }) {
   return (
     <Dialog>
@@ -178,6 +187,8 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
   const [formVatNumber, setFormVatNumber] = useState("");
   // Banking info
   const [formIban, setFormIban] = useState("");
+  const [ibanError, setIbanError] = useState("");
+  const ibanInput = useRef<HTMLInputElement>(null);
   const [formBic, setFormBic] = useState("");
   const [formBankName, setFormBankName] = useState("");
 
@@ -206,6 +217,15 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
     if (page > 0 && pageQuery.data?.items.length === 0) setPage(page - 1);
   }, [page, pageQuery.data]);
 
+  const showSaveError = (error: Error) => {
+    if (error.cause === "iban") {
+      setIbanError(error.message);
+      ibanInput.current?.focus();
+      return;
+    }
+    toast.error(error.message);
+  };
+
   // Create client mutation
   const createMutation = useMutation({
     mutationFn: async (data: { 
@@ -228,14 +248,14 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
         },
         body: JSON.stringify(data),
       });
-      if (!res.ok) throw new Error("Failed to create client");
-      return res.json();
+      return readSavedClient(res, "Impossible de créer ce client.");
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: clientsKey });
       setIsCreateOpen(false);
       resetForm();
     },
+    onError: showSaveError,
   });
 
   // Update client mutation
@@ -263,14 +283,14 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
         },
         body: JSON.stringify(data),
       });
-      if (!res.ok) throw new Error("Failed to update client");
-      return res.json();
+      return readSavedClient(res, "Impossible d’enregistrer ce client.");
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: clientsKey });
       setEditingClient(null);
       resetForm();
     },
+    onError: showSaveError,
   });
 
   // Delete client mutation
@@ -304,6 +324,7 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
     setFormSiret("");
     setFormVatNumber("");
     setFormIban("");
+    setIbanError("");
     setFormBic("");
     setFormBankName("");
   };
@@ -330,6 +351,7 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
       setFormSiret(client.siret ?? "");
       setFormVatNumber(client.vat_number ?? "");
       setFormIban("");
+      setIbanError("");
       setFormBic(client.bic ?? "");
       setFormBankName(client.bank_name ?? "");
     } catch {
@@ -872,10 +894,19 @@ function ClientsContent({ workspaceId }: { workspaceId: number }) {
                 <Label htmlFor="iban">IBAN</Label>
                 <Input
                   id="iban"
+                  ref={ibanInput}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={!!ibanError}
+                  aria-describedby={ibanError ? "client-iban-error" : undefined}
                   value={formIban}
-                  onChange={(e) => setFormIban(e.target.value.toUpperCase())}
+                  onChange={(e) => {
+                    setFormIban(e.target.value.toUpperCase());
+                    setIbanError("");
+                  }}
                   placeholder="FR76 1234 5678 9012 3456 7890 123"
                 />
+                {ibanError && <p id="client-iban-error" role="alert" className="mt-1 text-sm text-destructive">{ibanError}</p>}
                 {editingClient?.iban_masked && !formIban && (
                   <p className="text-xs text-muted-foreground mt-1">
                     <CreditCard className="h-3 w-3 inline mr-1" />

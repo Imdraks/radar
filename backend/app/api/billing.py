@@ -36,6 +36,7 @@ from app.schemas.billing import (
     QuoteItemCreate, QuoteItemEdit, InvoiceItemCreate, InvoiceItemEdit
 )
 from app.core.encryption import encrypt_iban, decrypt_iban, mask_iban
+from app.core.iban import INVALID_IBAN_MESSAGE, normalize_iban, valid_iban
 from app.core.cache import cache_get
 from app.db.models.drive_folder_map import DriveFolderMap, DriveFolderType
 
@@ -615,12 +616,15 @@ async def set_client_iban(
     
     if not client:
         raise HTTPException(status_code=404, detail="Client non trouvé")
-    
+
+    iban = normalize_iban(iban_data.iban)
+    if not valid_iban(iban):
+        raise HTTPException(422, {"field": "iban", "message": INVALID_IBAN_MESSAGE})
     # Encrypt and store IBAN
-    client.iban_encrypted = encrypt_iban(iban_data.iban)
+    client.iban_encrypted = encrypt_iban(iban)
     db.commit()
     
-    return {"message": "IBAN enregistré", "iban_masked": mask_iban(iban_data.iban)}
+    return {"message": "IBAN enregistré", "iban_masked": mask_iban(iban)}
 
 
 @router.delete("/clients/{client_id}/iban")

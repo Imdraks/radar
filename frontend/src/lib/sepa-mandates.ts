@@ -9,7 +9,7 @@ export interface SepaMandateStatus {
   reference: string | null;
   signed_at: string | null;
   debtor_name: string | null;
-  bank_details?: { iban?: string; bic?: string };
+  bank_details?: { iban?: string; bic?: string; iban_issue?: "missing" | "invalid" | "unreadable" };
   blocked_reason: "invoice_not_issued" | "invoice_closed" | "invoice_not_signed" | "missing_creditor_identifier" | null;
 }
 

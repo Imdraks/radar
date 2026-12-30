@@ -137,13 +137,25 @@ async def main():
             }))
             await mobile.route("**/api/v1/billing/invoices/1/sepa-mandate/prepare*", lambda route: route.fulfill(json={
                 "reference": "SEPA-TEST", "signed_at": None, "debtor_name": "Client de recette", "blocked_reason": None,
+                "bank_details": {"iban_issue": "invalid", "bic": "TESTDEFF"},
             }))
             request_count = len(requests)
             short_page = await mobile.new_page()
             await short_page.goto(BASE + "/factures/1/mandat-sepa", wait_until="networkidle")
             await expect(short_page.get_by_role("heading", name="Coordonnées bancaires")).to_be_visible()
             await expect(short_page.get_by_role("complementary", name="Choix des cookies")).to_have_count(0)
-            await short_page.get_by_role("textbox", name="IBAN", exact=True).tap()
+            notice = short_page.get_by_role("link", name="Confidentialité du mandat SEPA", exact=True)
+            await expect(notice).to_have_attribute("href", "/privacy#mandats-sepa")
+            async with short_page.expect_popup() as notice_popup:
+                await notice.tap()
+            notice_page = await notice_popup.value
+            await expect(notice_page.locator("#mandats-sepa").get_by_role("heading", name="Mandats de prélèvement SEPA")).to_be_visible()
+            await notice_page.close()
+            iban = short_page.get_by_role("textbox", name="IBAN", exact=True)
+            await expect(iban).to_have_value("")
+            await expect(iban).to_have_accessible_description("L’IBAN enregistré sur la fiche client est incomplet ou invalide. Saisissez l’IBAN complet figurant sur son RIB.")
+            await expect(short_page.get_by_role("textbox", name="BIC, si demandé", exact=True)).to_have_value("TESTDEFF")
+            await iban.fill("DE89 3704 0044 0532 0130 00")
             assert not await short_page.evaluate("localStorage.getItem('cookie-consent')")
             assert len(requests) == request_count
             print("PASS consent: authenticated mobile mandate remains usable without a cookie choice", flush=True)

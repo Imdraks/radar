@@ -16,6 +16,11 @@ import "@/app/contact/contact.css";
 
 const steps = ["Coordonnées bancaires", "Lire et autoriser", "Signer le mandat"];
 const emptyDetails = { holder_name: "", holder_address: "", iban: "", bic: "", place: "" };
+const ibanPrefillMessages = {
+  missing: "Aucun IBAN n’est enregistré pour ce client. Saisissez l’IBAN complet figurant sur son RIB.",
+  invalid: "L’IBAN enregistré sur la fiche client est incomplet ou invalide. Saisissez l’IBAN complet figurant sur son RIB.",
+  unreadable: "L’IBAN enregistré ne peut pas être récupéré. Saisissez l’IBAN complet figurant sur le RIB du client.",
+};
 
 interface Preview {
   reference: string;
@@ -43,6 +48,8 @@ function MandateSteps({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
+  const savedBankDetails = mandate?.bank_details;
+  const ibanPrefillMessage = savedBankDetails?.iban_issue && ibanPrefillMessages[savedBankDetails.iban_issue];
 
   useEffect(() => {
     const controller = new AbortController();
@@ -188,6 +195,9 @@ function MandateSteps({ id }: { id: string }) {
                 <h2 id="sepa-step-title" ref={heading} tabIndex={-1}>{steps[step]}</h2>
                 {step === 0 && (
                   <div className="radar-contact-fields grid w-full gap-3 text-left sm:grid-cols-2">
+                    <p className="text-sm text-muted-foreground sm:col-span-2">
+                      Le créancier utilise ces coordonnées pour le prélèvement. Le mandat signé est conservé dans son espace Radar.
+                    </p>
                     <label className="block text-sm sm:col-span-2">Titulaire du compte
                       <input className="radar-contact-input" autoComplete="off" required maxLength={160}
                         value={details.holder_name} onChange={event => changeDetails("holder_name", event.target.value)} />
@@ -196,10 +206,13 @@ function MandateSteps({ id }: { id: string }) {
                       <input className="radar-contact-input" autoComplete="off" maxLength={240}
                         value={details.holder_address} onChange={event => changeDetails("holder_address", event.target.value)} />
                     </label>
-                    <label className="block text-sm sm:col-span-2">IBAN
-                      <input className="radar-contact-input" autoComplete="off" autoCapitalize="characters" spellCheck={false} required maxLength={60}
+                    <div className="text-sm sm:col-span-2">
+                      <label htmlFor="mandate-iban">IBAN</label>
+                      <input id="mandate-iban" className="radar-contact-input" autoComplete="off" autoCapitalize="characters" spellCheck={false} required maxLength={60}
+                        aria-describedby={ibanPrefillMessage ? "mandate-iban-hint" : undefined}
                         value={details.iban} onChange={event => changeDetails("iban", event.target.value)} />
-                    </label>
+                      {ibanPrefillMessage && <p id="mandate-iban-hint" className="mt-1 text-muted-foreground">{ibanPrefillMessage}</p>}
+                    </div>
                     <label className="block text-sm">BIC, si demandé
                       <input className="radar-contact-input" autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={20}
                         value={details.bic} onChange={event => changeDetails("bic", event.target.value)} />
@@ -208,7 +221,7 @@ function MandateSteps({ id }: { id: string }) {
                       <input className="radar-contact-input" autoComplete="off" required maxLength={120}
                         value={details.place} onChange={event => changeDetails("place", event.target.value)} />
                     </label>
-                    {mandate.bank_details && (
+                    {(savedBankDetails?.iban || savedBankDetails?.bic) && (
                       <p className="text-sm text-muted-foreground sm:col-span-2">
                         Coordonnées enregistrées sur la fiche client. Vérifiez-les avec le signataire.
                       </p>
@@ -249,7 +262,7 @@ function MandateSteps({ id }: { id: string }) {
           )}
         </div>
         <div className="radar-contact-caption">
-          <Link href="/privacy#signatures" target="_blank" rel="noopener noreferrer">Confidentialité <ArrowUpRight size={12} aria-hidden="true" /></Link>
+          <Link href="/privacy#mandats-sepa" target="_blank" rel="noopener noreferrer">Confidentialité du mandat SEPA <ArrowUpRight size={12} aria-hidden="true" /></Link>
         </div>
       </main>
     </div>
