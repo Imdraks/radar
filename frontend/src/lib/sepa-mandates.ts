@@ -9,6 +9,7 @@ export interface SepaMandateStatus {
   reference: string | null;
   signed_at: string | null;
   debtor_name: string | null;
+  bank_details?: { iban?: string; bic?: string };
   blocked_reason: "invoice_not_issued" | "invoice_closed" | "invoice_not_signed" | "missing_creditor_identifier" | null;
 }
 
@@ -26,8 +27,12 @@ export async function sepaMandateRequest(invoiceId: string | number, path = "", 
   return response;
 }
 
-export async function prepareSepaMandate(invoiceId: string | number, signal?: AbortSignal): Promise<SepaMandateStatus> {
-  return (await sepaMandateRequest(invoiceId, "/prepare", { method: "POST", signal })).json();
+export async function prepareSepaMandate(invoiceId: string | number, options?: {
+  signal?: AbortSignal;
+  prefillBankDetails?: boolean;
+}): Promise<SepaMandateStatus> {
+  const path = options?.prefillBankDetails ? "/prepare?prefill_bank_details=true" : "/prepare";
+  return (await sepaMandateRequest(invoiceId, path, { method: "POST", signal: options?.signal })).json();
 }
 
 export async function downloadSepaMandate(invoiceId: string | number, status: SepaMandateStatus) {

@@ -46,10 +46,15 @@ function MandateSteps({ id }: { id: string }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    prepareSepaMandate(id, controller.signal).then(status => {
+    prepareSepaMandate(id, { signal: controller.signal, prefillBankDetails: true }).then(status => {
       if (controller.signal.aborted) return;
       setMandate(status);
-      setDetails(previous => ({ ...previous, holder_name: status.debtor_name ?? "" }));
+      setDetails(previous => ({
+        ...previous,
+        holder_name: status.debtor_name ?? "",
+        iban: status.bank_details?.iban ?? "",
+        bic: status.bank_details?.bic ?? "",
+      }));
     }).catch(error => {
       if (!controller.signal.aborted) setError(error.message);
     }).finally(() => {
@@ -114,7 +119,10 @@ function MandateSteps({ id }: { id: string }) {
           }),
         });
         const signed = await response.json();
-        setMandate({ ...mandate, signed_at: signed.signed_at });
+        setMandate({
+          reference: signed.reference, signed_at: signed.signed_at,
+          debtor_name: null, blocked_reason: null,
+        });
         setPreview(undefined);
         setDrawing("");
         setDetails(emptyDetails);
@@ -200,6 +208,11 @@ function MandateSteps({ id }: { id: string }) {
                       <input className="radar-contact-input" autoComplete="off" required maxLength={120}
                         value={details.place} onChange={event => changeDetails("place", event.target.value)} />
                     </label>
+                    {mandate.bank_details && (
+                      <p className="text-sm text-muted-foreground sm:col-span-2">
+                        Coordonnées enregistrées sur la fiche client. Vérifiez-les avec le signataire.
+                      </p>
+                    )}
                   </div>
                 )}
                 {step === 1 && preview && (

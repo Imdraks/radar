@@ -13,6 +13,7 @@ from pypdf import PdfReader
 from redis.exceptions import RedisError
 from sqlalchemy import text
 
+from app.core.encryption import encrypt_iban
 from app.db.models.agency import Client as CRMClient
 from app.db.models.billing import BillingClient, Invoice, Quote
 
@@ -285,7 +286,9 @@ def test_sepa_mandate_preserves_optional_invoice_signature_and_pdf(
     )
     assert created.status_code == 200 and not created.json()["onsite_signature_enabled"]
     invoice_id = created.json()["id"]
-    ready_to_issue(db_session, workspace, invoice_id)
+    customer = ready_to_issue(db_session, workspace, invoice_id)
+    customer.iban_encrypted = encrypt_iban("DE89370400440532013000")
+    customer.bic = "deutdeff"
     invoice = db_session.get(Invoice, invoice_id)
     invoice.onsite_signature_enabled = invoice_signature
     workspace.sepa_creditor_identifier = None
@@ -327,7 +330,14 @@ def test_sepa_mandate_preserves_optional_invoice_signature_and_pdf(
     assert prepared.status_code == 200, prepared.text
     reference = prepared.json()["reference"]
     assert len(reference) == 35
+    assert "bank_details" not in prepared.json()
+    assert "bank_details" not in client.get(mandate, headers=auth).json()
     assert client.post(mandate + "/prepare", headers=auth).json()["reference"] == reference
+    prefilled = client.post(mandate + "/prepare?prefill_bank_details=true", headers=auth)
+    assert prefilled.status_code == 200 and prefilled.headers["cache-control"] == "no-store"
+    assert prefilled.json()["bank_details"] == {"iban": "DE89 3704 0044 0532 0130 00", "bic": "DEUTDEFF"}
+    assert client.post(mandate + "/prepare?prefill_bank_details=true", headers=headers(1)).status_code == 404
+    assert client.post(mandate + "/prepare?prefill_bank_details=true", headers=headers(3)).status_code == 403
     assert client.get(mandate + "/pdf", headers=headers(1)).status_code == 404
     assert client.get(mandate + "/pdf", headers=headers(3)).status_code == 403
 
@@ -352,6 +362,7 @@ def test_sepa_mandate_preserves_optional_invoice_signature_and_pdf(
     signed = client.post(mandate + "/sign", headers=auth, json=proof)
     assert signed.status_code == 201, signed.text
     assert signed.json()["reference"] == reference
+    assert "bank_details" not in client.post(mandate + "/prepare?prefill_bank_details=true", headers=auth).json()
     assert client.post(mandate + "/sign", headers=auth, json=proof).status_code == 409
     archive = client.get(mandate + "/pdf", headers=auth)
     assert archive.status_code == 200 and "signe.pdf" in archive.headers["content-disposition"]
