@@ -53,6 +53,11 @@ async def main():
      if route.request.method=='PATCH':
       body=route.request.post_data_json;requests.append((path,body));invoice.update(body);invoice['updated_at']='2026-11-13T12:01:00'
      await route.fulfill(status=200,content_type='application/json',body=json.dumps(invoice));return
+    if path.endswith('/agency/clients/search'):
+     assert route.request.method=='POST'
+     await route.fulfill(status=200,json={'items':[],'has_more':False});return
+    if path.endswith('/agency/clients/summary'):
+     await route.fulfill(status=200,json={'client_count':0,'active_projects_count':0,'active_deals_count':0,'total_value':0});return
     if route.request.method=='POST':
      requests.append((path,route.request.post_data_json))
      await route.fulfill(status=202,content_type='application/json',body=json.dumps({'id':1,'status':'pending'}));return

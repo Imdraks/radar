@@ -129,10 +129,17 @@ async def main():
                             "url": "/projects/12",
                         }
                     ]
-                elif path == "/api/v1/agency/clients":
-                    assert parse_qs(url.query).get("workspace_id") == ["1"]
-                    assert route.request.method == "GET"
-                    data = [crm_client]
+                elif path == "/api/v1/agency/clients/search":
+                    assert parse_qs(url.query) == {"workspace_id": ["1"]}
+                    assert route.request.method == "POST"
+                    search = route.request.post_data_json
+                    if search["skip"] == 24:
+                        data = {"items": [{"id": 6, "name": "TEST Client page 2", "contacts": []}], "has_more": False}
+                    else:
+                        data = {"items": [crm_client], "has_more": not search["search"]}
+                elif path == "/api/v1/agency/clients/summary":
+                    assert parse_qs(url.query) == {"workspace_id": ["1"]}
+                    data = {"client_count": 25, "active_projects_count": 0, "active_deals_count": 0, "total_value": 1250}
                 elif path == "/api/v1/agency/clients/5":
                     assert parse_qs(url.query).get("workspace_id") == ["1"]
                     assert route.request.method == "GET"
@@ -311,6 +318,10 @@ async def main():
             await expect(editor.get_by_label("Pays", exact=True)).to_have_value("Belgique")
             await expect(editor.get_by_label("Notes internes", exact=True)).to_have_value("Notes de recette")
             await editor.get_by_role("button", name="Annuler", exact=True).click()
+            await page.get_by_role("button", name="Page suivante", exact=True).click()
+            await expect(page.get_by_role("heading", name="TEST Client page 2", exact=True)).to_be_visible()
+            await expect(page.get_by_text("25", exact=True)).to_be_visible()
+            await expect(page.get_by_role("button", name="Page suivante", exact=True)).to_be_disabled()
 
             can_write = False
             await page.goto(BASE + "/projects/12", wait_until="domcontentloaded")

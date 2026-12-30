@@ -3,7 +3,7 @@ Pydantic schemas for Agency Cockpit V2
 """
 from datetime import datetime
 from typing import Optional, List, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from enum import Enum
 
 
@@ -150,6 +150,27 @@ class ClientListResponse(BaseModel):
     contacts: List[Any] = []
     active_deals_count: int = 0
     active_projects_count: int = 0
+    total_value: float = 0
+
+
+class ClientDirectorySummary(BaseModel):
+    client_count: int
+    active_projects_count: int
+    active_deals_count: int
+    total_value: float
+
+
+class ClientDirectoryQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    search: str = Field(default="", max_length=255)
+    skip: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+class ClientDirectoryPage(BaseModel):
+    items: List[ClientListResponse]
+    has_more: bool
 
     class Config:
         from_attributes = True
