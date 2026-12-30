@@ -45,6 +45,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
 import { AppLayoutWithOnboarding, ProtectedRoute } from "@/components/layout";
+import { InvoicePaymentTermsField, invoicePaymentTermsText, readInvoicePaymentTerms } from '@/components/billing/InvoicePaymentTerms';
 
 interface InvoiceItem {
   id: number;
@@ -113,6 +114,7 @@ export default function InvoicesPage() {
     description: '',
     client_id: '',
     due_days: 30,
+    terms: readInvoicePaymentTerms(null),
     onsite_signature_enabled: false,
   });
 
@@ -173,6 +175,11 @@ export default function InvoicesPage() {
       toast.error('Choisissez un client pour faire signer le document.');
       return;
     }
+    const terms = invoicePaymentTermsText(newInvoice.terms);
+    if (newInvoice.terms.choice === 'other' && !terms.trim()) {
+      toast.error('Précisez les conditions de règlement.');
+      return;
+    }
 
     setCreating(true);
     try {
@@ -190,6 +197,7 @@ export default function InvoicesPage() {
           title: newInvoice.title,
           description: newInvoice.description,
           client_id: newInvoice.client_id ? parseInt(newInvoice.client_id) : null,
+          terms: terms || null,
           onsite_signature_enabled: newInvoice.onsite_signature_enabled,
           due_date: dueDate.toISOString().split('T')[0],
         }),
@@ -199,7 +207,7 @@ export default function InvoicesPage() {
         const invoice = await res.json();
         toast.success('Facture créée avec succès');
         setShowCreateDialog(false);
-        setNewInvoice({ title: '', description: '', client_id: '', due_days: 30, onsite_signature_enabled: false });
+        setNewInvoice({ title: '', description: '', client_id: '', due_days: 30, terms: readInvoicePaymentTerms(null), onsite_signature_enabled: false });
         router.push(`/factures/${invoice.id}`);
       } else {
         const error = await res.json();
@@ -542,7 +550,7 @@ export default function InvoicesPage() {
 
       {/* Create Invoice Dialog */}
       <Dialog open={showCreateDialog} onOpenChange={setShowCreateDialog}>
-        <DialogContent>
+        <DialogContent className="max-h-[calc(100dvh-1rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Nouvelle Facture</DialogTitle>
             <DialogDescription>
@@ -567,12 +575,12 @@ export default function InvoicesPage() {
               />
             </div>
             <div className="space-y-2">
-              <Label>Client</Label>
+              <Label htmlFor="invoice-create-client">Client</Label>
               <Select 
                 value={newInvoice.client_id} 
                 onValueChange={(v) => setNewInvoice({ ...newInvoice, client_id: v })}
               >
-                <SelectTrigger>
+                <SelectTrigger id="invoice-create-client">
                   <SelectValue placeholder="Sélectionner un client" />
                 </SelectTrigger>
                 <SelectContent>
@@ -593,6 +601,10 @@ export default function InvoicesPage() {
                 onChange={(e) => setNewInvoice({ ...newInvoice, due_days: parseInt(e.target.value) || 30 })}
               />
             </div>
+            <InvoicePaymentTermsField
+              value={newInvoice.terms}
+              onChange={terms => setNewInvoice(current => ({ ...current, terms }))}
+            />
             <label className="flex items-start gap-2 text-sm">
               <input
                 type="checkbox"

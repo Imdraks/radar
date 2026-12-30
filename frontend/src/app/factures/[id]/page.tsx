@@ -1,6 +1,7 @@
 'use client';
 import { InvoiceCorrections } from '@/components/billing/InvoiceCorrections';
 import {InvoiceLegalFields, type InvoiceLegalDetails} from '@/components/billing/InvoiceLegalFields';
+import { InvoicePaymentTermsField, invoicePaymentTermsText, readInvoicePaymentTerms } from '@/components/billing/InvoicePaymentTerms';
 import {
   BillingDocumentLines, BillingSaveActions, billingDocumentIsDirty, billingDraftTotals,
   formatBillingAmount as formatCurrency, type BillingLine,
@@ -127,7 +128,7 @@ export default function InvoiceDetailPage() {
     due_date: '',
     tax_rate: '20',
     discount_percent: '0',
-    terms: '',
+    terms: readInvoicePaymentTerms(null),
     notes: '',
   });
 
@@ -139,7 +140,7 @@ export default function InvoiceDetailPage() {
     due_date: '',
     tax_rate: '20',
     discount_percent: '0',
-    terms: '',
+    terms: readInvoicePaymentTerms(null),
     notes: '',
   });
 
@@ -179,7 +180,7 @@ export default function InvoiceDetailPage() {
       due_date: data.due_date ?? '',
       tax_rate: String(data.tax_rate ?? 20),
       discount_percent: String(data.discount_percent ?? 0),
-      terms: data.terms ?? '',
+      terms: readInvoicePaymentTerms(data.terms),
       notes: data.notes ?? '',
     });
     const items = [...data.items].sort((a, b) => a.position - b.position || a.id - b.id);
@@ -228,6 +229,11 @@ export default function InvoiceDetailPage() {
 
   const saveInvoice = async () => {
     if (!invoice || saving) return;
+    const terms = invoicePaymentTermsText(editForm.terms);
+    if (editForm.terms.choice === 'other' && !terms.trim()) {
+      toast.error('Précisez les conditions de règlement.');
+      return;
+    }
     setSaving(true);
     try {
       const token = localStorage.getItem('access_token');
@@ -244,7 +250,7 @@ export default function InvoiceDetailPage() {
           due_date: editForm.due_date || null,
           tax_rate: editForm.tax_rate,
           discount_percent: editForm.discount_percent,
-          terms: editForm.terms || null,
+          terms: terms || null,
           notes: editForm.notes || null,
           expected_updated_at: invoice.updated_at,
           items: localItems.map(item => ({
@@ -432,7 +438,15 @@ export default function InvoiceDetailPage() {
 
   const isEditable = invoice.status === 'DRAFT';
   const amounts = editing ? billingDraftTotals(localItems, editForm.tax_rate, editForm.discount_percent) : invoice;
-  const hasChanges = editing && billingDocumentIsDirty(editForm, originalForm, localItems, originalItems);
+  const hasChanges = editing && (
+    editForm.terms.choice !== originalForm.terms.choice ||
+    billingDocumentIsDirty(
+      { ...editForm, terms: invoicePaymentTermsText(editForm.terms) },
+      { ...originalForm, terms: invoicePaymentTermsText(originalForm.terms) },
+      localItems,
+      originalItems,
+    )
+  );
   const remaining = invoice.credited_at ? 0 : Number(invoice.total) - Number(invoice.amount_paid);
   const paymentProgress = Number(invoice.total) > 0 
     ? (Number(invoice.amount_paid) / Number(invoice.total)) * 100 
@@ -692,14 +706,10 @@ export default function InvoiceDetailPage() {
                     />
                   </div>
                 </div>
-                <div className="space-y-2">
-                  <Label>Conditions</Label>
-                  <Textarea
-                    value={editForm.terms}
-                    onChange={(e) => setEditForm({ ...editForm, terms: e.target.value })}
-                    placeholder="Conditions de paiement..."
-                  />
-                </div>
+                <InvoicePaymentTermsField
+                  value={editForm.terms}
+                  onChange={terms => setEditForm(current => ({ ...current, terms }))}
+                />
                 <div className="space-y-2">
                   <Label>Notes internes</Label>
                   <Textarea
@@ -734,8 +744,8 @@ export default function InvoiceDetailPage() {
                 )}
                 {invoice.terms && (
                   <div className="mt-4 p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
-                    <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Conditions:</p>
-                    <p className="text-sm text-gray-600 dark:text-gray-400">{invoice.terms}</p>
+                    <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Conditions de règlement</p>
+                    <p className="whitespace-pre-wrap break-words text-sm text-gray-600 dark:text-gray-400">{invoice.terms}</p>
                   </div>
                 )}
               </CardContent>
