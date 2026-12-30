@@ -61,6 +61,10 @@ import {
 import { format, formatDistanceToNow } from 'date-fns';
 import { fr } from 'date-fns/locale';
 import { toast } from 'sonner';
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
+import { searchClientDirectory } from '@/lib/client-directory';
+import { useDebounce } from '@/lib/performance';
+import { useFeature, useSubscriptionStore, useWorkspaceWrite } from '@/store/subscriptionStore';
 
 interface InboxItem {
   id: number;
@@ -108,47 +112,28 @@ const typeColors: Record<string, string> = {
   other: 'text-gray-500 bg-gray-50 dark:bg-neutral-950/20',
 };
 
-// Function to render text with colored mentions
 const renderColoredText = (text: string) => {
-  // Regex patterns for different mention types with custom colors
-  const patterns = [
-    { regex: /@(\w+)/g, color: '#7adb62' }, // @client = vert
-    { regex: /#(\w+)/g, color: '#d69c55' }, // #projet = orange
-    { regex: /due:(\S+)/g, color: '#3300f8' }, // due: = bleu
-    { regex: /type:(\w+)/g, color: '#c12322' }, // type: = rouge
-  ];
-
-  // Split and colorize
-  let parts: (string | JSX.Element)[] = [text];
-  let keyCounter = 0;
-
-  patterns.forEach(({ regex, color }) => {
-    const newParts: (string | JSX.Element)[] = [];
-    parts.forEach((part) => {
-      if (typeof part === 'string') {
-        const splitParts = part.split(regex);
-        const matches = part.match(regex) || [];
-        let matchIdx = 0;
-        splitParts.forEach((sp, i) => {
-          if (i % 2 === 0) {
-            if (sp) newParts.push(sp);
-          } else {
-            // This is the captured group (without prefix)
-            const fullMatch = matches[matchIdx++] || '';
-            newParts.push(
-              <span key={`colored-${keyCounter++}`} style={{ color, fontWeight: 500 }}>
-                {fullMatch}
-              </span>
-            );
-          }
-        });
-      } else {
-        newParts.push(part);
+  const tokens = /(?<![\p{L}\p{N}_.+%-])@("(?:[^"\\\r\n]|\\.)*"|[\p{L}\p{N}_]+)|#("(?:[^"\\\r\n]|\\.)*"|[\p{L}\p{N}_]+)|due:\S+|type:\w+/gu;
+  const parts: (string | JSX.Element)[] = [];
+  let end = 0;
+  for (const match of text.matchAll(tokens)) {
+    const start = match.index ?? end;
+    parts.push(text.slice(end, start));
+    const raw = match[0];
+    const color = raw.startsWith('@') ? '#7adb62' : raw.startsWith('#') ? '#d69c55' : raw.startsWith('due:') ? '#3300f8' : '#c12322';
+    const mention = match[1] ?? match[2];
+    let label = raw;
+    if (mention?.startsWith('"')) {
+      try {
+        label = raw[0] + JSON.parse(mention);
+      } catch {
+        // Keep malformed text as entered.
       }
-    });
-    parts = newParts;
-  });
-
+    }
+    parts.push(<span key={start} style={{ color, fontWeight: 500 }}>{label}</span>);
+    end = start + raw.length;
+  }
+  parts.push(text.slice(end));
   return <>{parts}</>;
 };
 
@@ -163,6 +148,10 @@ export default function InboxPage() {
 }
 
 function InboxContent() {
+  const cache = useQueryClient();
+  const hasClients = useFeature('clients');
+  const canWrite = useWorkspaceWrite();
+  const activeWorkspace = useSubscriptionStore(state => state.subscription?.workspace_id);
   const [data, setData] = useState<InboxData | null>(null);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<string>('inbox');
@@ -180,8 +169,17 @@ function InboxContent() {
   const [mentionQuery, setMentionQuery] = useState('');
   const [mentionType, setMentionType] = useState<'@' | '#'>('@');
   const [cursorPosition, setCursorPosition] = useState(0);
-  const [clients, setClients] = useState<string[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
+  const clientTerm = useDebounce(mentionQuery.trim());
+  const searchClients = showMentions && mentionType === '@' && hasClients;
+  const waitingForSearch = clientTerm !== mentionQuery.trim();
+  const clientSuggestions = useQuery({
+    queryKey: ['clients', activeWorkspace, 'mentions', clientTerm],
+    queryFn: activeWorkspace === undefined ? skipToken : ({ signal }) => searchClientDirectory({
+      workspaceId: activeWorkspace, search: clientTerm, skip: 0, limit: 5, signal,
+    }),
+    enabled: searchClients && activeWorkspace !== undefined && !waitingForSearch,
+  });
   
   // Triage modal
   const [triageItem, setTriageItem] = useState<InboxItem | null>(null);
@@ -239,19 +237,11 @@ function InboxContent() {
     fetchWorkspace();
   }, []);
 
-  // Fetch clients and projects for mentions
+  // Fetch projects for # suggestions. Client suggestions use the CRM directory.
   useEffect(() => {
     const fetchMentionData = async () => {
       try {
         const token = localStorage.getItem('access_token');
-        // Fetch clients (endpoint is /agency/clients)
-        const clientsRes = await workspaceFetch('/api/v1/agency/clients?limit=100', {
-          headers: { 'Authorization': `Bearer ${token}` },
-        });
-        if (clientsRes.ok) {
-          const clientsData = await clientsRes.json();
-          setClients(clientsData.map((c: any) => c.name));
-        }
         // Fetch projects (endpoint is /agency/projects)
         const projectsRes = await workspaceFetch('/api/v1/agency/projects?limit=100', {
           headers: { 'Authorization': `Bearer ${token}` },
@@ -280,12 +270,12 @@ function InboxContent() {
     const lastHashIndex = textBeforeCursor.lastIndexOf('#');
     
     // Determine which trigger is more recent
-    if (lastAtIndex > lastHashIndex && lastAtIndex >= 0) {
+    if (lastAtIndex > lastHashIndex && lastAtIndex >= 0 &&
+        !/[\p{L}\p{N}_.+%-]/u.test(textBeforeCursor.charAt(lastAtIndex - 1))) {
       const query = textBeforeCursor.slice(lastAtIndex + 1);
-      // Only show if no space after @ and query is reasonable
-      if (!query.includes(' ') && query.length <= 30) {
+      if (!/["\r\n]/.test(query) && query.length <= 60) {
         setMentionType('@');
-        setMentionQuery(query.toLowerCase());
+        setMentionQuery(query);
         setShowMentions(true);
         return;
       }
@@ -312,7 +302,9 @@ function InboxContent() {
     const triggerIndex = textBeforeCursor.lastIndexOf(triggerChar);
     
     if (triggerIndex >= 0) {
-      const newText = textBeforeCursor.slice(0, triggerIndex) + triggerChar + value + ' ' + textAfterCursor;
+      const token = triggerChar === '@' || !/^[\p{L}\p{N}_]+$/u.test(value) ? JSON.stringify(value) : value;
+      const mention = triggerChar + token + ' ';
+      const newText = textBeforeCursor.slice(0, triggerIndex) + mention + textAfterCursor;
       setCaptureText(newText);
       setShowMentions(false);
       
@@ -320,7 +312,7 @@ function InboxContent() {
       setTimeout(() => {
         if (captureInputRef.current) {
           captureInputRef.current.focus();
-          const newCursor = triggerIndex + triggerChar.length + value.length + 1;
+          const newCursor = triggerIndex + mention.length;
           captureInputRef.current.setSelectionRange(newCursor, newCursor);
         }
       }, 0);
@@ -341,7 +333,7 @@ function InboxContent() {
       });
       if (res.ok) {
         const newClient = await res.json();
-        setClients(prev => [...prev, newClient.name]);
+        void cache.invalidateQueries({ queryKey: ['clients', activeWorkspace] });
         toast.success(`Client "${name}" créé !`);
         return newClient.name;
       }
@@ -377,6 +369,7 @@ function InboxContent() {
 
   // Handle creating and inserting a new mention
   const handleCreateMention = async (name: string) => {
+    if (!canWrite) return;
     let createdName: string | null = null;
     if (mentionType === '@') {
       createdName = await createClient(name);
@@ -390,19 +383,23 @@ function InboxContent() {
 
   // Get filtered suggestions (with "create new" option)
   const getMentionSuggestions = () => {
-    const items = mentionType === '@' ? clients : projects;
-    if (!mentionQuery) return { existing: items.slice(0, 5), canCreate: false, createName: '' };
-    const filtered = items.filter(item => 
-      item.toLowerCase().includes(mentionQuery)
-    ).slice(0, 5);
-    // Check if exact match exists
-    const exactMatch = items.some(item => item.toLowerCase() === mentionQuery.toLowerCase());
-    return { 
-      existing: filtered, 
-      canCreate: !exactMatch && mentionQuery.length >= 2,
-      createName: mentionQuery.charAt(0).toUpperCase() + mentionQuery.slice(1)
+    const term = mentionQuery.trim();
+    const lowerTerm = term.toLowerCase();
+    const clientResult = searchClients && !waitingForSearch && !clientSuggestions.isFetching
+      ? clientSuggestions.data : undefined;
+    const matches = mentionType === '@'
+      ? clientResult?.items.map(client => client.name) ?? []
+      : projects.filter(project => project.toLowerCase().includes(lowerTerm));
+    const exactMatch = matches.some(name => name.toLowerCase() === lowerTerm);
+    return {
+      existing: matches.slice(0, 5),
+      canCreate: canWrite && !exactMatch && term.length >= 2 && !term.includes(' ') &&
+        (mentionType === '#' || Boolean(clientResult && !clientResult.has_more && !clientSuggestions.isError)),
+      createName: term.charAt(0).toUpperCase() + term.slice(1),
     };
   };
+  const mentionSuggestions = getMentionSuggestions();
+  const isSearchingClients = searchClients && (waitingForSearch || clientSuggestions.isPending || clientSuggestions.isFetching);
 
   const fetchInbox = useCallback(async () => {
     if (!workspaceId) return;
@@ -630,12 +627,14 @@ function InboxContent() {
             />
             
             {/* Mention Suggestions Dropdown */}
-            {showMentions && (getMentionSuggestions().existing.length > 0 || getMentionSuggestions().canCreate) && (
+            {showMentions && (mentionSuggestions.existing.length > 0 || mentionSuggestions.canCreate || isSearchingClients || (searchClients && clientSuggestions.isError)) && (
               <div className="absolute top-16 left-0 z-50 w-64 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 py-1">
                 <div className="px-3 py-1 text-xs font-medium text-gray-500 border-b border-gray-100 dark:border-gray-700">
                   {mentionType === '@' ? 'Clients' : 'Projets'}
                 </div>
-                {getMentionSuggestions().existing.map((item, idx) => (
+                {isSearchingClients && <p role="status" className="px-3 py-2 text-sm">Recherche des clients…</p>}
+                {searchClients && clientSuggestions.isError && <p role="alert" className="px-3 py-2 text-sm">Impossible de rechercher les clients.</p>}
+                {mentionSuggestions.existing.map((item, idx) => (
                   <button
                     key={idx}
                     onClick={() => insertMention(item)}
@@ -647,13 +646,13 @@ function InboxContent() {
                   </button>
                 ))}
                 {/* Create new option */}
-                {getMentionSuggestions().canCreate && (
+                {mentionSuggestions.canCreate && (
                   <button
-                    onClick={() => handleCreateMention(getMentionSuggestions().createName)}
+                    onClick={() => handleCreateMention(mentionSuggestions.createName)}
                     className="w-full px-3 py-2 text-left hover:bg-green-50 dark:hover:bg-green-900/20 text-green-600 dark:text-green-400 flex items-center gap-2 transition-colors border-t border-gray-100 dark:border-gray-700"
                   >
                     <Plus className="h-4 w-4" />
-                    <span>Créer "{getMentionSuggestions().createName}"</span>
+                    <span>Créer "{mentionSuggestions.createName}"</span>
                   </button>
                 )}
               </div>

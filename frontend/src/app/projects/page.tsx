@@ -25,6 +25,8 @@ import { RadarSpinner } from '@/components/ui/radar-loader';
 import Link from 'next/link';
 import { AppLayoutWithOnboarding, ProtectedRoute } from "@/components/layout";
 import { useWorkspaceWrite } from "@/store/subscriptionStore";
+import { ClientPicker } from "@/components/clients/ClientPicker";
+import type { ClientDirectoryEntry } from "@/lib/client-directory";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -45,11 +47,6 @@ interface Project {
   progress_percent: number;
   deliverables_count: number;
   deliverables_approved: number;
-}
-
-interface Client {
-  id: number;
-  name: string;
 }
 
 interface Deal {
@@ -80,7 +77,6 @@ function ProjectsContent() {
   const { addToast } = useToast();
   const router = useRouter();
   const [projects, setProjects] = useState<Project[]>([]);
-  const [clients, setClients] = useState<Client[]>([]);
   const [deals, setDeals] = useState<Deal[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
@@ -94,15 +90,14 @@ function ProjectsContent() {
   const [editProject, setEditProject] = useState<{
     name: string;
     status: string;
-    client_id: string;
+    client: ClientDirectoryEntry | null;
     deadline: string;
-    description: string;
-  }>({ name: '', status: '', client_id: '', deadline: '', description: '' });
+  }>({ name: '', status: '', client: null, deadline: '' });
 
   // Form state
   const [newProject, setNewProject] = useState({
     name: '',
-    client_id: '',
+    client: null as ClientDirectoryEntry | null,
     deal_id: '',
     deadline: '',
     budget: '',
@@ -115,11 +110,8 @@ function ProjectsContent() {
       const params = new URLSearchParams();
       if (filterStatus) params.append('status', filterStatus);
       
-      const [projectsRes, clientsRes, dealsRes] = await Promise.all([
+      const [projectsRes, dealsRes] = await Promise.all([
         workspaceFetch(`/api/v1/agency/projects?${params}`, {
-          headers: { 'Authorization': `Bearer ${token}` },
-        }),
-        workspaceFetch('/api/v1/agency/clients', {
           headers: { 'Authorization': `Bearer ${token}` },
         }),
         workspaceFetch('/api/v1/agency/deals?status=won', {
@@ -129,9 +121,6 @@ function ProjectsContent() {
       
       if (projectsRes.ok) {
         setProjects(await projectsRes.json());
-      }
-      if (clientsRes.ok) {
-        setClients(await clientsRes.json());
       }
       if (dealsRes.ok) {
         setDeals(await dealsRes.json());
@@ -149,6 +138,7 @@ function ProjectsContent() {
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
+    const { client, ...fields } = newProject;
     
     try {
       const token = localStorage.getItem('access_token');
@@ -159,8 +149,8 @@ function ProjectsContent() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          ...newProject,
-          client_id: parseInt(newProject.client_id),
+          ...fields,
+          client_id: client?.id ?? null,
           deal_id: newProject.deal_id ? parseInt(newProject.deal_id) : null,
           budget: newProject.budget ? parseFloat(newProject.budget) : null,
           deadline: newProject.deadline || null,
@@ -170,7 +160,7 @@ function ProjectsContent() {
       if (response.ok) {
         addToast({ type: 'success', title: 'Projet créé' });
         setShowAddModal(false);
-        setNewProject({ name: '', client_id: '', deal_id: '', deadline: '', budget: '', description: '' });
+        setNewProject({ name: '', client: null, deal_id: '', deadline: '', budget: '', description: '' });
         await fetchData();
       } else {
         addToast({ type: 'error', title: 'Le projet n’a pas pu être créé', description: 'Vérifiez les champs et vos droits, puis réessayez.' });
@@ -191,15 +181,15 @@ function ProjectsContent() {
     setEditProject({
       name: project.name,
       status: project.status,
-      client_id: project.client_id?.toString() || '',
+      client: project.client_id ? { id: project.client_id, name: project.client_name ?? 'Client lié' } : null,
       deadline: project.deadline || '',
-      description: '',
     });
     setShowEditModal(true);
   };
 
   const handleSaveEdit = async () => {
     if (!selectedProject) return;
+    const { client, ...fields } = editProject;
     try {
       const token = localStorage.getItem('access_token');
       const response = await workspaceFetch(`/api/v1/agency/projects/${selectedProject.id}`, {
@@ -209,8 +199,8 @@ function ProjectsContent() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          ...editProject,
-          client_id: editProject.client_id ? parseInt(editProject.client_id) : null,
+          ...fields,
+          client_id: client?.id,
           deadline: editProject.deadline || null,
         }),
       });
@@ -448,10 +438,12 @@ function ProjectsContent() {
       {/* Add Project Modal */}
       {canWrite && showAddModal && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4">
+          <div role="dialog" aria-labelledby="create-project-title"
+            className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4 max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between p-4 border-b border-gray-200">
-              <h2 className="text-lg font-semibold">Nouveau projet</h2>
+              <h2 id="create-project-title" className="text-lg font-semibold">Nouveau projet</h2>
               <button
+                aria-label="Fermer"
                 onClick={() => setShowAddModal(false)}
                 className="p-1 hover:bg-gray-100 rounded"
               >
@@ -474,23 +466,8 @@ function ProjectsContent() {
                 />
               </div>
               
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Client (facultatif)
-                </label>
-                <select
-                  value={newProject.client_id}
-                  onChange={(e) => setNewProject({ ...newProject, client_id: e.target.value })}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
-                >
-                  <option value="">Production interne</option>
-                  {clients.map((client) => (
-                    <option key={client.id} value={client.id}>
-                      {client.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <ClientPicker id="create-project-client" allowInternal value={newProject.client}
+                onChange={client => setNewProject(previous => ({ ...previous, client }))} />
               
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">
@@ -655,10 +632,12 @@ function ProjectsContent() {
       {/* Edit Project Modal */}
       {canWrite && showEditModal && selectedProject && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4">
+          <div role="dialog" aria-labelledby="edit-project-title"
+            className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4 max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between p-4 border-b border-gray-200">
-              <h2 className="text-lg font-semibold">Modifier le projet</h2>
+              <h2 id="edit-project-title" className="text-lg font-semibold">Modifier le projet</h2>
               <button
+                aria-label="Fermer"
                 onClick={() => { setShowEditModal(false); setSelectedProject(null); }}
                 className="p-1 hover:bg-gray-100 rounded"
               >
@@ -667,8 +646,9 @@ function ProjectsContent() {
             </div>
             <div className="p-4 space-y-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Nom *</label>
+                <label htmlFor="edit-project-name" className="block text-sm font-medium text-gray-700 mb-1">Nom *</label>
                 <input
+                  id="edit-project-name"
                   type="text"
                   value={editProject.name}
                   onChange={(e) => setEditProject({ ...editProject, name: e.target.value })}
@@ -699,19 +679,8 @@ function ProjectsContent() {
                   />
                 </div>
               </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Client</label>
-                <select
-                  value={editProject.client_id}
-                  onChange={(e) => setEditProject({ ...editProject, client_id: e.target.value })}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
-                >
-                  <option value="">Aucun client</option>
-                  {clients.map((client) => (
-                    <option key={client.id} value={client.id}>{client.name}</option>
-                  ))}
-                </select>
-              </div>
+              <ClientPicker id="edit-project-client" value={editProject.client}
+                onChange={client => setEditProject(previous => ({ ...previous, client }))} />
             </div>
             <div className="flex justify-end gap-3 p-4 border-t border-gray-200">
               <button

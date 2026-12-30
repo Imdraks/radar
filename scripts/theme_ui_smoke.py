@@ -36,6 +36,9 @@ async def fixture(route):
         data = [{**vars(c), 'included_packs': [v.value for v in c.included_packs], 'included_addons': [],
                  'available_features': [f.value for f in get_plan_features(Plan(c.name))],
                  'is_current': False, 'is_recommended': False} for c in PLAN_CONFIGS.values()]
+    elif path.endswith('/agency/clients/search'):
+        assert route.request.method == 'POST'
+        data = {'items': [], 'has_more': False}
     elif path.endswith('/agency/projects'):
         data = [{'id': 1, 'name': 'TEST Theme Project', 'status': 'active', 'client_id': 1,
                  'client_name': 'TEST client', 'is_urgent': False, 'progress_percent': 0,

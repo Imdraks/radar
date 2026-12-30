@@ -160,6 +160,25 @@ def test_crm_directory_search_and_totals_cover_the_entire_workspace(
     }
 
 
+def test_capture_preserves_selected_multiword_mentions(client, actors, headers):
+    workspace = actors[1][0]
+    path = f"/api/v1/inbox?workspace_id={workspace.id}"
+    text = 'Écrire à contact@example.com @"Client \\"Nord\\"" #"Projet Été" #interne type:task'
+    saved = client.post(path, headers=headers(), json={"text": text})
+    assert saved.status_code == 201, saved.text
+    data = saved.json()
+    assert data["mentioned_client"] == 'Client "Nord"'
+    assert data["mentioned_project"] == "Projet Été"
+    assert data["tags"] == ["Projet Été", "interne"]
+    assert data["type"] == "task"
+    assert data["text"] == text
+
+    plain = client.post(path, headers=headers(), json={"text": "Écrire à contact@example.com @Client #projet"})
+    assert plain.status_code == 201
+    assert plain.json()["mentioned_client"] == "Client"
+    assert plain.json()["mentioned_project"] == "projet"
+
+
 def test_seat_limit_is_enforced_when_adding_a_member(client, db_session, actors, headers):
     workspace = actors[1][0]
     workspace.max_seats=2  # Owner and existing viewer already fill the contract.
