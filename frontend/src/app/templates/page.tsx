@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import {
   selectedWorkspace,
   useSubscriptionStore,
+  useWorkspaceWrite,
 } from "@/store/subscriptionStore";
 import { AppLayout, ProtectedRoute } from "@/components/layout";
 import { Button } from "@/components/ui/button";
@@ -26,6 +27,7 @@ export default function Templates() {
   const router = useRouter(),
     cache = useQueryClient();
   const events = useSubscriptionStore((s) => s.hasFeature("events"));
+  const canWrite = useWorkspaceWrite();
   const [name, setName] = useState(""),
     [kind, setKind] = useState("project"),
     [tasks, setTasks] = useState(""),
@@ -60,92 +62,96 @@ export default function Templates() {
             <h1 className="mt-2 text-3xl font-semibold">
               Vos modèles de production
             </h1>
-            <p className="mt-3 text-muted-foreground">
-              Préparez une structure, puis créez un projet ou un événement avec
-              ses tâches et livrables. Les responsables, fichiers et budgets ne
-              sont pas copiés.
-            </p>
+            {canWrite && (
+              <p className="mt-3 text-muted-foreground">
+                Préparez une structure, puis créez un projet ou un événement avec
+                ses tâches et livrables. Les responsables, fichiers et budgets ne
+                sont pas copiés.
+              </p>
+            )}
           </header>
           {error && (
             <p role="alert" className="text-destructive">
               {error}
             </p>
           )}
-          <form
-            className="space-y-4 rounded-2xl border bg-card p-5"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setBusy(true);
-              setError("");
-              try {
-                await api.post("/workbench/templates", {
-                  name,
-                  kind,
-                  definition: {
-                    tasks: lines(tasks),
-                    deliverables: lines(deliverables),
-                  },
-                });
-                setName("");
-                setTasks("");
-                setDeliverables("");
-                await cache.invalidateQueries({ queryKey: key });
-              } catch (e) {
-                setError(clientError(e));
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            <h2 className="text-xl font-semibold">Créer un modèle</h2>
-            <Label htmlFor="template-name">Nom du modèle</Label>
-            <Input
-              id="template-name"
-              required
-              maxLength={200}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-            <Label htmlFor="template-kind">Usage</Label>
-            <select
-              id="template-kind"
-              className="h-10 rounded-xl border bg-background px-3"
-              value={kind}
-              onChange={(e) => setKind(e.target.value)}
+          {canWrite && (
+            <form
+              className="space-y-4 rounded-2xl border bg-card p-5"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setBusy(true);
+                setError("");
+                try {
+                  await api.post("/workbench/templates", {
+                    name,
+                    kind,
+                    definition: {
+                      tasks: lines(tasks),
+                      deliverables: lines(deliverables),
+                    },
+                  });
+                  setName("");
+                  setTasks("");
+                  setDeliverables("");
+                  await cache.invalidateQueries({ queryKey: key });
+                } catch (e) {
+                  setError(clientError(e));
+                } finally {
+                  setBusy(false);
+                }
+              }}
             >
-              <option value="project">Projet</option>
-              {events && <option value="event">Événement</option>}
-            </select>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <Label htmlFor="template-tasks">Tâches · une par ligne</Label>
-                <Textarea
-                  id="template-tasks"
-                  value={tasks}
-                  onChange={(e) => setTasks(e.target.value)}
-                  maxLength={15000}
-                />
+              <h2 className="text-xl font-semibold">Créer un modèle</h2>
+              <Label htmlFor="template-name">Nom du modèle</Label>
+              <Input
+                id="template-name"
+                required
+                maxLength={200}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+              <Label htmlFor="template-kind">Usage</Label>
+              <select
+                id="template-kind"
+                className="h-10 rounded-xl border bg-background px-3"
+                value={kind}
+                onChange={(e) => setKind(e.target.value)}
+              >
+                <option value="project">Projet</option>
+                {events && <option value="event">Événement</option>}
+              </select>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <Label htmlFor="template-tasks">Tâches · une par ligne</Label>
+                  <Textarea
+                    id="template-tasks"
+                    value={tasks}
+                    onChange={(e) => setTasks(e.target.value)}
+                    maxLength={15000}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="template-deliverables">
+                    Livrables · un par ligne
+                  </Label>
+                  <Textarea
+                    id="template-deliverables"
+                    value={deliverables}
+                    onChange={(e) => setDeliverables(e.target.value)}
+                    maxLength={15000}
+                  />
+                </div>
               </div>
-              <div>
-                <Label htmlFor="template-deliverables">
-                  Livrables · un par ligne
-                </Label>
-                <Textarea
-                  id="template-deliverables"
-                  value={deliverables}
-                  onChange={(e) => setDeliverables(e.target.value)}
-                  maxLength={15000}
-                />
-              </div>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Écrivez « Brief | -2 » pour une échéance deux jours avant le
-              démarrage, ou « Export | 3 » pour trois jours après. Sans
-              décalage, l’échéance est placée au démarrage. Vous pourrez les
-              ajuster dans le projet.
-            </p>
-            <Button disabled={busy}>Enregistrer le modèle</Button>
-          </form>
+              <p className="text-xs text-muted-foreground">
+                Écrivez « Brief | -2 » pour une échéance deux jours avant le
+                démarrage, ou « Export | 3 » pour trois jours après. Sans
+                décalage, l’échéance est placée au démarrage. Vous pourrez les
+                ajuster dans le projet.
+              </p>
+              <Button disabled={busy}>Enregistrer le modèle</Button>
+            </form>
+          )}
           {data.isPending && <p role="status">Chargement…</p>}
           {data.isError && (
             <p role="alert">
@@ -165,19 +171,21 @@ export default function Templates() {
                 <h2 className="break-words text-xl font-semibold">{t.name}</h2>
                 <p className="text-sm text-muted-foreground">
                   {t.kind === "event" ? "Événement" : "Projet"} ·{" "}
-                  {t.definition.tasks.length} tâches ·{" "}
-                  {t.definition.deliverables.length} livrables
+                  {t.definition.tasks.length} {t.definition.tasks.length > 1 ? "tâches" : "tâche"} ·{" "}
+                  {t.definition.deliverables.length} {t.definition.deliverables.length > 1 ? "livrables" : "livrable"}
                 </p>
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setSelected(t.id);
-                    setInstance(t.name);
-                  }}
-                >
-                  Utiliser ce modèle
-                </Button>
-                {selected === t.id && (
+                {canWrite && (
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setSelected(t.id);
+                      setInstance(t.name);
+                    }}
+                  >
+                    Utiliser ce modèle
+                  </Button>
+                )}
+                {canWrite && selected === t.id && (
                   <form
                     className="space-y-3 border-t pt-4"
                     onSubmit={async (e) => {
