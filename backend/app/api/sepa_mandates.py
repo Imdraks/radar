@@ -15,11 +15,12 @@ from sqlalchemy.orm import Session
 from app.api.billing_signatures import NO_STORE, decode_signature
 from app.api.deps import can_write_workspace, get_current_user, get_current_workspace, get_db
 from app.core.encryption import decrypt_iban, format_iban
+from app.core.iban import normalize_iban, valid_iban
 from app.db.models.billing import BillingClient, BillingSignature, Invoice, InvoiceSepaMandate
 from app.db.models.user import User
 from app.db.models.workspace import Workspace
 from app.services.invoice_lifecycle import PAYABLE, audit, compact_registration_number, locked_invoice
-from app.services.sepa_mandates import mandate_authorization, render_mandate, uses_sepa_mandate, valid_iban
+from app.services.sepa_mandates import mandate_authorization, render_mandate, uses_sepa_mandate
 
 def require_mandate_access(
     db: Session = Depends(get_db),
@@ -47,8 +48,8 @@ class MandateDetails(BaseModel):
 
     @field_validator("iban")
     @classmethod
-    def normalize_iban(cls, value: str) -> str:
-        iban = re.sub(r"\s+", "", value).upper()
+    def validate_iban(cls, value: str) -> str:
+        iban = normalize_iban(value)
         if not valid_iban(iban):
             raise ValueError("IBAN invalide.")
         return iban
@@ -134,7 +135,7 @@ def mandate_metadata(mandate, reason=None, *, bank_details=None):
     data = {
         "reference": mandate.reference if mandate else None,
         "signed_at": mandate.signed_at.isoformat() if mandate and mandate.signed_at else None,
-            "debtor_name": mandate.parties["debtor"]["name"] if mandate else None,
+        "debtor_name": mandate.parties["debtor"]["name"] if mandate else None,
         "blocked_reason": reason,
     }
     if bank_details:
@@ -177,20 +178,26 @@ def mandate_parties(invoice: Invoice) -> dict:
     }
 
 
-def saved_bank_details(db: Session, invoice: Invoice) -> dict | None:
+def saved_bank_details(db: Session, invoice: Invoice) -> dict:
     record = db.query(BillingClient.iban_encrypted, BillingClient.bic).filter_by(
         id=invoice.client_id, workspace_id=invoice.workspace_id,
     ).one_or_none()
     if record is None:
-        return None
-    iban = re.sub(r"\s+", "", decrypt_iban(record.iban_encrypted)).upper()
+        return {"iban_issue": "missing"}
+    iban = normalize_iban(decrypt_iban(record.iban_encrypted))
     bic = re.sub(r"\s+", "", record.bic or "").upper()
     details = {}
     if valid_iban(iban):
         details["iban"] = format_iban(iban)
+    elif not record.iban_encrypted:
+        details["iban_issue"] = "missing"
+    elif not iban:
+        details["iban_issue"] = "unreadable"
+    else:
+        details["iban_issue"] = "invalid"
     if BIC_PATTERN.fullmatch(bic):
         details["bic"] = bic
-    return details or None
+    return details
 
 
 @router.post("/prepare")

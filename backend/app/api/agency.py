@@ -17,6 +17,7 @@ from app.db.models.agency import (
 from app.db.models.user import User
 from app.db.models.billing import BillingClient
 from app.core.encryption import encrypt_iban, decrypt_iban, mask_iban
+from app.core.iban import INVALID_IBAN_MESSAGE, normalize_iban, valid_iban
 from app.api.deps import get_current_user, require_workspace_member, get_user_workspace_id, get_current_workspace
 from app.schemas.agency import (
     # Client
@@ -41,6 +42,13 @@ def require_agency_business(request: Request, workspace=Depends(get_current_work
 
 router = APIRouter(dependencies=[Depends(require_agency_business)], prefix="/agency", tags=["agency-cockpit"])
 client_directory_router = APIRouter(dependencies=[Depends(require_agency_business)], prefix="/agency", tags=["agency-cockpit"])
+
+
+def client_iban_for_update(value: str | None) -> str:
+    iban = normalize_iban(value or "")
+    if iban and not valid_iban(iban):
+        raise HTTPException(422, {"field": "iban", "message": INVALID_IBAN_MESSAGE})
+    return iban
 
 
 def sync_crm_to_billing(db: Session, crm_client: Client, workspace_id: int, iban: str = None, bic: str = None, bank_name: str = None):
@@ -572,7 +580,8 @@ async def create_client(
     
     if not ws_id:
         raise HTTPException(status_code=400, detail="Workspace ID required")
-    
+    iban = client_iban_for_update(client_in.iban)
+
     client = Client(
         workspace_id=ws_id,
         name=client_in.name,
@@ -587,13 +596,12 @@ async def create_client(
         notes=client_in.notes
     )
     db.add(client)
-    db.commit()
-    db.refresh(client)
+    db.flush()
     
     # Sync to BillingClient (with banking info)
     billing_client = sync_crm_to_billing(
         db, client, ws_id,
-        iban=client_in.iban,
+        iban=iban,
         bic=client_in.bic,
         bank_name=client_in.bank_name
     )
@@ -704,7 +712,8 @@ async def update_client(
     ).first()
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
-    
+    iban = client_iban_for_update(client_in.iban)
+
     if client_in.name is not None:
         client.name = client_in.name
     if client_in.contacts is not None:
@@ -729,7 +738,7 @@ async def update_client(
     # Sync to BillingClient (with banking info if provided)
     sync_crm_to_billing(
         db, client, ws_id,
-        iban=client_in.iban,
+        iban=iban,
         bic=client_in.bic,
         bank_name=client_in.bank_name
     )

@@ -95,7 +95,7 @@ class ClientResponse(ClientBase):
 
 class ClientSetIBAN(BaseModel):
     """Schema for setting client IBAN (secure endpoint)"""
-    iban: str = Field(..., min_length=15, max_length=34)
+    iban: str
 
 
 # ============ Quote Item Schemas ============

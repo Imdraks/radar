@@ -13,9 +13,49 @@ from pypdf import PdfReader
 from redis.exceptions import RedisError
 from sqlalchemy import text
 
-from app.core.encryption import encrypt_iban
+from app.core.encryption import decrypt_iban, encrypt_iban
 from app.db.models.agency import Client as CRMClient
 from app.db.models.billing import BillingClient, Invoice, Quote
+
+
+def test_client_iban_validation_preserves_existing_details(client, db_session, actors, headers):
+    workspace = actors[1][0]
+    workspace.plan = "business"
+    db_session.commit()
+    auth = headers()
+    path = "/api/v1/agency/clients"
+    invalid = "FR761234567890"
+    rejected = client.post(path, headers=auth, json={"name": "Client de test", "iban": invalid})
+    assert rejected.status_code == 422 and rejected.json()["detail"]["field"] == "iban"
+    assert invalid not in rejected.text
+    assert db_session.query(CRMClient).filter_by(workspace_id=workspace.id).count() == 0
+    assert db_session.query(BillingClient).filter_by(workspace_id=workspace.id).count() == 0
+
+    created = client.post(path, headers=auth, json={"name": "Client de test", "iban": "fr14 2004 1010 0505\u00a00001 3m02 606"})
+    assert created.status_code == 200, created.text
+    crm_id = created.json()["id"]
+    billing = db_session.query(BillingClient).filter_by(crm_client_id=crm_id, workspace_id=workspace.id).one()
+    encrypted = billing.iban_encrypted
+    assert decrypt_iban(encrypted) == "FR1420041010050500013M02606"
+
+    customer_path = f"{path}/{crm_id}"
+    wrong_check_digits = "FR1520041010050500013M02606"
+    rejected = client.put(customer_path, headers=auth, json={"name": "Nom modifié", "iban": wrong_check_digits})
+    assert rejected.status_code == 422 and wrong_check_digits not in rejected.text
+    assert db_session.get(CRMClient, crm_id).name == "Client de test"
+    stored = client.put(customer_path, headers=auth, json={"name": "Nom modifié", "iban": None})
+    assert stored.status_code == 200, stored.text
+    db_session.refresh(billing)
+    assert billing.iban_encrypted == encrypted
+
+    billing_path = f"/api/v1/billing/clients/{billing.id}/iban"
+    assert client.put(billing_path, headers=auth, json={"iban": invalid}).status_code == 422
+    db_session.refresh(billing)
+    assert billing.iban_encrypted == encrypted
+    stored = client.put(billing_path, headers=auth, json={"iban": "de89 3704 0044 0532 0130 00"})
+    assert stored.status_code == 200, stored.text
+    db_session.refresh(billing)
+    assert decrypt_iban(billing.iban_encrypted) == "DE89370400440532013000"
 
 
 def ready_to_issue(db, workspace, invoice_id):
@@ -336,6 +376,17 @@ def test_sepa_mandate_preserves_optional_invoice_signature_and_pdf(
     prefilled = client.post(mandate + "/prepare?prefill_bank_details=true", headers=auth)
     assert prefilled.status_code == 200 and prefilled.headers["cache-control"] == "no-store"
     assert prefilled.json()["bank_details"] == {"iban": "DE89 3704 0044 0532 0130 00", "bic": "DEUTDEFF"}
+    for saved_iban, issue in (
+        (None, "missing"),
+        (encrypt_iban("FR761234567890"), "invalid"),
+        ("not-a-readable-iban", "unreadable"),
+    ):
+        customer.iban_encrypted = saved_iban
+        db_session.commit()
+        prefilled = client.post(mandate + "/prepare?prefill_bank_details=true", headers=auth)
+        assert prefilled.status_code == 200 and prefilled.headers["cache-control"] == "no-store"
+        assert prefilled.json()["bank_details"] == {"iban_issue": issue, "bic": "DEUTDEFF"}
+    assert "bank_details" not in client.get(mandate, headers=auth).json()
     assert client.post(mandate + "/prepare?prefill_bank_details=true", headers=headers(1)).status_code == 404
     assert client.post(mandate + "/prepare?prefill_bank_details=true", headers=headers(3)).status_code == 403
     assert client.get(mandate + "/pdf", headers=headers(1)).status_code == 404
