@@ -141,9 +141,9 @@ def list_opportunities(
     # Apply sorting
     sort_column = getattr(Opportunity, sort_by)
     if sort_order == "desc":
-        query = query.order_by(desc(sort_column))
+        query = query.order_by(desc(sort_column), Opportunity.id)
     else:
-        query = query.order_by(sort_column)
+        query = query.order_by(sort_column, Opportunity.id)
     
     # Apply pagination
     offset = (page - 1) * size

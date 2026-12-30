@@ -310,6 +310,53 @@ def test_calendar_read_preserves_radar_session_on_provider_refusal(
     assert client.get('/api/v1/subscription/current', headers=authorization).status_code == 200
 
 
+def test_calendar_reads_every_google_page_and_respects_local_date_bounds(
+    client, headers, actors, google, monkeypatch
+):
+    from app.core.cache import cache_set
+
+    cache, provider = google
+    monkeypatch.setattr('app.core.cache.redis_client', cache)
+    cache_set(
+        f'google_calendar_tokens:{actors[0][0].id}',
+        {'access_token': 'test-calendar-access', 'expires_at': time.time() + 1800},
+    )
+    path = '/api/v1/calendar/google/events'
+    authorization = headers()
+    params = {'start_at': '2026-03-29T00:00:00+01:00', 'end_before': '2026-03-31T00:00:00+02:00'}
+    invalid = client.get(path, headers=authorization, params={**params, 'end_before': params['start_at']})
+    assert invalid.status_code == 422
+    assert not provider.get.called
+
+    provider.get.side_effect = [
+        httpx.Response(200, json={'items': [], 'nextPageToken': 'suite-google'}),
+        httpx.Response(200, json={'items': [
+            {
+                'id': 'meeting-in-next-page', 'summary': 'Réunion sur deux jours',
+                'start': {'date': '2026-03-29'}, 'end': {'date': '2026-03-31'},
+            },
+        ]}),
+    ]
+    response = client.get(path, headers=authorization, params=params)
+    assert response.status_code == 200, response.text
+    [item] = response.json()
+    assert (item['id'], item['start'], item['end'], item['all_day']) == (
+        'meeting-in-next-page', '2026-03-29', '2026-03-31', True,
+    )
+    second_request = provider.get.await_args_list[1].kwargs['params']
+    assert second_request['timeMin'] == params['start_at']
+    assert second_request['timeMax'] == params['end_before']
+    assert second_request['pageToken'] == 'suite-google'
+
+    provider.get.side_effect = [
+        httpx.Response(200, json={'nextPageToken': 'suite-google'}),
+        httpx.Response(200, json={'nextPageToken': 'suite-google'}),
+    ]
+    loop = client.get(path, headers=authorization, params=params)
+    assert loop.status_code == 502
+    assert 'suite-google' not in loop.text
+
+
 @pytest.mark.parametrize('provider', ['drive', 'calendar'])
 def test_missing_access_token_never_creates_a_google_authorization(client, headers, google, provider):
     init, callback = paths(provider)

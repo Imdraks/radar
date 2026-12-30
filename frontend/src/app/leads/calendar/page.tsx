@@ -9,9 +9,9 @@ export default function CalendarPage() {
       <AppLayout>
         <div className="space-y-6">
           <div>
-            <h1 className="text-3xl font-bold">Calendrier des Deadlines</h1>
+            <h1 className="text-3xl font-bold">Calendrier des échéances</h1>
             <p className="text-muted-foreground">
-              Visualisez toutes les échéances à venir
+              Consultez les échéances Radar et vos événements Google Calendar.
             </p>
           </div>
 

@@ -47,10 +47,11 @@ function setupAuthInterceptor(instance: AxiosInstance) {
       if (typeof window !== "undefined") {
         const workspaceId = localStorage.getItem("current_workspace_id");
         if (workspaceId) {
-          // Add to query params
-          config.params = config.params || {};
-          if (!config.params.workspace_id) {
-            config.params.workspace_id = workspaceId;
+          if (config.params instanceof URLSearchParams) {
+            if (!config.params.has("workspace_id")) config.params.set("workspace_id", workspaceId);
+          } else {
+            config.params = config.params || {};
+            if (!config.params.workspace_id) config.params.workspace_id = workspaceId;
           }
         }
       }
@@ -234,8 +235,8 @@ export const leadsApi = {
 // =============================================================================
 
 export const opportunitiesApi = {
-  getAll: async (params?: Record<string, unknown>) => {
-    const response = await api.get("/opportunities", { params });
+  getAll: async (params?: Record<string, unknown> | URLSearchParams, signal?: AbortSignal) => {
+    const response = await api.get("/opportunities", { params, signal });
     return response.data;
   },
   
@@ -1731,12 +1732,14 @@ export const googleCalendarApi = {
   listEvents: async (
     startDate?: string,
     endDate?: string,
-    options?: { workspaceId?: number; signal?: AbortSignal },
+    options?: { workspaceId?: number; signal?: AbortSignal; startAt?: string; endBefore?: string },
   ): Promise<GoogleCalendarEvent[]> => {
-    const params: Record<string, string | number> = {};
-    if (startDate) params.start_date = startDate;
-    if (endDate) params.end_date = endDate;
-    if (options?.workspaceId !== undefined) params.workspace_id = options.workspaceId;
+    const params = new URLSearchParams();
+    if (startDate) params.set("start_date", startDate);
+    if (endDate) params.set("end_date", endDate);
+    if (options?.startAt) params.set("start_at", options.startAt);
+    if (options?.endBefore) params.set("end_before", options.endBefore);
+    if (options?.workspaceId !== undefined) params.set("workspace_id", String(options.workspaceId));
     
     const response = await api.get('/calendar/google/events', { params, signal: options?.signal });
     return response.data;
