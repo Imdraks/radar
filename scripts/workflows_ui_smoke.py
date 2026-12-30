@@ -1,6 +1,7 @@
 """Explicit local fixtures for search, templates, integration states and external review."""
 
-import asyncio, json, os
+import asyncio, json, os, re
+from datetime import date
 from pathlib import Path
 from tempfile import gettempdir
 from urllib.parse import urlparse, parse_qs
@@ -44,6 +45,10 @@ async def main():
             calendar_events = []
             calendar_authorization = True
             disconnect_attempts = 0
+            calendar_month = date.today().strftime("%Y-%m")
+            google_events_available = False
+            second_deadline_page_available = False
+            deadline_pages = []
             fail = True
             can_write = True
             crm_client = {
@@ -297,7 +302,34 @@ async def main():
                 elif path == "/api/v1/calendar/google/status":
                     data = {"connected": True}
                 elif path == "/api/v1/calendar/google/events":
-                    status, data = 403, {"detail": "Accès Google refusé"}
+                    if google_events_available:
+                        bounds = parse_qs(url.query)
+                        assert bounds["start_at"][0].endswith("Z") and bounds["end_before"][0].endswith("Z")
+                        data = [{
+                            "id": "test-span", "summary": "TEST Atelier Google",
+                            "start": f"{calendar_month}-08", "end": f"{calendar_month}-10", "all_day": True,
+                        }]
+                    else:
+                        status, data = 403, {"detail": "Accès Google refusé"}
+                elif path == "/api/v1/opportunities" and "deadline_after" in parse_qs(url.query):
+                    query = parse_qs(url.query)
+                    assert query["workspace_id"] == ["1"]
+                    assert query["size"] == ["100"] and query["sort_by"] == ["deadline_at"]
+                    current_page = int(query["page"][0])
+                    deadline_pages.append(current_page)
+                    if current_page == 2 and not second_deadline_page_available:
+                        status, data = 503, {"detail": "Page indisponible"}
+                    else:
+                        day = "09" if current_page == 1 else "10"
+                        data = {
+                            "total": 101, "pages": 2, "page": current_page, "size": 100,
+                            "items": [{
+                                "id": current_page, "title": f"TEST Échéance page {current_page}",
+                                "deadline_at": f"{calendar_month}-{day}T08:30:00",
+                                "organization": "TEST Organisme", "budget_amount": None,
+                                "budget_currency": "EUR", "score": 5,
+                            }],
+                        }
                 elif path.endswith("/review/resolve"):
                     data = {
                         "name": "TEST Film",
@@ -388,6 +420,24 @@ async def main():
             await page.goto(BASE + "/leads/calendar", wait_until="domcontentloaded")
             await page.get_by_role("link", name="Vérifier la connexion Google Calendar", exact=True).click()
             await expect(page.get_by_role("tab", name="Google Calendar", exact=True)).to_have_attribute("aria-selected", "true")
+            google_events_available = True
+            await page.goto(BASE + "/leads/calendar", wait_until="domcontentloaded")
+            await expect(page.get_by_text("Impossible de charger les échéances Radar de cette période.")).to_be_visible()
+            second_deadline_page_available = True
+            await page.get_by_role("button", name="Réessayer", exact=True).click()
+            day_nine = page.get_by_role("button", name=re.compile(r"\b9 .*?, 2 éléments$"))
+            await day_nine.click()
+            deadline_detail = page.get_by_role("dialog", name=re.compile("Événements du"))
+            await expect(deadline_detail.get_by_text("TEST Atelier Google", exact=True)).to_be_visible()
+            await expect(deadline_detail.get_by_role("link", name="TEST Échéance page 1", exact=True)).to_be_visible()
+            await page.keyboard.press("Escape")
+            await expect(day_nine).to_be_focused()
+            await page.get_by_role("button", name=re.compile(r"\b10 .*?, 1 élément$")).click()
+            await expect(deadline_detail.get_by_role("link", name="TEST Échéance page 2", exact=True)).to_be_visible()
+            await expect(deadline_detail.get_by_text("TEST Atelier Google", exact=True)).to_have_count(0)
+            assert deadline_pages[-2:] == [1, 2]
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            await page.keyboard.press("Escape")
             await page.goto(BASE + "/integrations", wait_until="domcontentloaded")
             await page.get_by_role(
                 "button", name="Rechercher dans cet espace", exact=True

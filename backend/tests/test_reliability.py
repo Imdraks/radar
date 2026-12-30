@@ -222,6 +222,47 @@ def test_project_directory_search_and_production_respect_workspace(
     }
 
 
+def test_calendar_deadline_range_is_scoped_and_paginates_equal_dates(client, db_session, actors, headers):
+    from datetime import datetime
+    from app.db.models.opportunity import Opportunity, SourceType
+
+    workspace, other_workspace = actors[1]
+    workspace.plan = "business"
+    first = datetime(2026, 3, 1)
+    last = datetime(2026, 3, 31, 23, 59, 59, 999999)
+    examples = [
+        (workspace, first, "Échéance Alpha"),
+        (workspace, first, "Échéance Bêta"),
+        (workspace, first, "Échéance Gamma"),
+        (workspace, last, "Échéance finale"),
+        (workspace, datetime(2026, 2, 28, 23, 59), "Avant la période"),
+        (workspace, datetime(2026, 4, 1), "Après la période"),
+        (other_workspace, first, "Autre espace"),
+    ]
+    db_session.add_all([
+        Opportunity(
+            workspace_id=space.id, title=title, external_id=f"calendar-deadline-{index}",
+            source_type=SourceType.API, source_name="test", deadline_at=deadline,
+        )
+        for index, (space, deadline, title) in enumerate(examples)
+    ])
+    db_session.commit()
+    filters = {
+        "workspace_id": workspace.id, "deadline_after": first.isoformat(),
+        "deadline_before": last.isoformat(), "sort_by": "deadline_at", "sort_order": "asc", "size": 2,
+    }
+
+    for page, titles in [
+        (1, ["Échéance Alpha", "Échéance Bêta"]),
+        (2, ["Échéance Gamma", "Échéance finale"]),
+    ]:
+        response = client.get("/api/v1/opportunities", headers=headers(3), params={**filters, "page": page})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert (result["total"], result["pages"]) == (4, 2)
+        assert [item["title"] for item in result["items"]] == titles
+
+
 def test_capture_preserves_selected_multiword_mentions(client, actors, headers):
     workspace = actors[1][0]
     path = f"/api/v1/inbox?workspace_id={workspace.id}"

@@ -97,6 +97,16 @@ async def exercise(opportunity_id):
         assert (
             await page.evaluate("async()=> (await fetch('/api/v1/auth/me')).status")
         ) == 200
+        async with page.expect_response(
+            lambda response: urlparse(response.url).path == "/api/v1/opportunities"
+            and "deadline_after=" in urlparse(response.url).query
+        ) as deadlines:
+            await page.goto(FRONT + "/leads/calendar", wait_until="domcontentloaded")
+        calendar_response = await deadlines.value
+        assert calendar_response.status == 200, calendar_response.status
+        assert "%3A" in urlparse(calendar_response.url).query
+        await expect(page.get_by_role("heading", name="Calendrier des échéances", exact=True)).to_be_visible()
+        print("PASS signed calendar range with encoded timestamps", flush=True)
         await page.goto(
             FRONT + "/leads/" + str(opportunity_id), wait_until="networkidle"
         )

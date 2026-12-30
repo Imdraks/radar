@@ -2,14 +2,14 @@
 Google Calendar Integration API
 OAuth flow and calendar sync for deadlines
 """
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from time import time
 from typing import List, Optional
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 import httpx
 from redis.exceptions import RedisError
 
@@ -224,60 +224,75 @@ async def calendar_access_token(user_id: int) -> str:
         raise HTTPException(503, "La connexion à Google Calendar est temporairement indisponible.") from None
 
 
-async def read_google_calendar(path: str, user_id: int, params: dict) -> dict:
+async def list_google_calendar_items(path: str, user_id: int, params: dict) -> list[dict]:
     access_token = await calendar_access_token(user_id)
+    items = []
+    seen_tokens = set()
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.get(
-                f"https://www.googleapis.com/calendar/v3/{path}",
-                headers={"Authorization": f"Bearer {access_token}"},
-                params=params,
-            )
-        if response.status_code in (401, 403):
-            raise HTTPException(403, "Google Calendar a refusé cet accès. Vérifiez la connexion.")
-        if not response.is_success:
-            raise HTTPException(502, "Google Calendar est temporairement indisponible.")
-        return response.json()
+            page_params = dict(params)
+            while True:
+                response = await client.get(
+                    f"https://www.googleapis.com/calendar/v3/{path}",
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    params=page_params,
+                )
+                if response.status_code in (401, 403):
+                    raise HTTPException(403, "Google Calendar a refusé cet accès. Vérifiez la connexion.")
+                if not response.is_success:
+                    raise HTTPException(502, "Google Calendar est temporairement indisponible.")
+                data = response.json()
+                page_items = data.get("items", []) if isinstance(data, dict) else None
+                if not isinstance(page_items, list):
+                    raise ValueError("Invalid calendar page")
+                items.extend(page_items)
+                next_token = data.get("nextPageToken")
+                if next_token is None or next_token == "":
+                    return items
+                if not isinstance(next_token, str) or next_token in seen_tokens:
+                    raise ValueError("Invalid calendar page token")
+                seen_tokens.add(next_token)
+                page_params["pageToken"] = next_token
     except (httpx.RequestError, ValueError):
         raise HTTPException(502, "Impossible de lire la réponse de Google Calendar.") from None
 
 
 @router.get("/events", response_model=List[CalendarEventItem])
 async def list_calendar_events(
-    start_date: Optional[str] = Query(None, description="Start date YYYY-MM-DD"),
-    end_date: Optional[str] = Query(None, description="End date YYYY-MM-DD"),
+    start_date: Optional[date] = Query(None, description="Start date in UTC, YYYY-MM-DD"),
+    end_date: Optional[date] = Query(None, description="Inclusive end date in UTC, YYYY-MM-DD"),
+    start_at: Optional[AwareDatetime] = Query(None, description="Start time with offset, takes precedence over start_date"),
+    end_before: Optional[AwareDatetime] = Query(None, description="Exclusive end time with offset, takes precedence over end_date"),
     current_user: User = Depends(get_current_user),
 ):
     """
     List Google Calendar events within a date range.
     If no dates provided, returns events for the current month + next month.
     """
-    # Default date range: current month + next month
-    if start_date:
-        time_min = datetime.strptime(start_date, "%Y-%m-%d")
-    else:
-        time_min = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    
-    if end_date:
-        time_max = datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1)
-    else:
-        # 2 months from start
-        if time_min.month >= 11:
-            time_max = time_min.replace(year=time_min.year + 1, month=(time_min.month + 2) % 12 or 12)
-        else:
-            time_max = time_min.replace(month=time_min.month + 2)
-    
+    start_day = start_date or datetime.now(timezone.utc).date().replace(day=1)
+    time_min = start_at or datetime.combine(start_day, datetime.min.time(), timezone.utc)
+    year_offset, month_index = divmod(time_min.month + 1, 12)
+    default_end = date(time_min.year + year_offset, month_index + 1, 1)
+    end_day = end_date + timedelta(days=1) if end_date else default_end
+    time_max = end_before or datetime.combine(end_day, datetime.min.time(), timezone.utc)
+    if time_min >= time_max:
+        raise HTTPException(422, "La fin de la période doit être postérieure au début.")
+
     params = {
-        "timeMin": time_min.isoformat() + "Z",
-        "timeMax": time_max.isoformat() + "Z",
+        "timeMin": time_min.isoformat(),
+        "timeMax": time_max.isoformat(),
         "singleEvents": "true",
         "orderBy": "startTime",
         "maxResults": 250,
     }
     
-    data = await read_google_calendar("calendars/primary/events", current_user.id, params)
+    items = await list_google_calendar_items("calendars/primary/events", current_user.id, params)
     events = []
-    for item in data.get("items", []):
+    seen_ids = set()
+    for item in items:
+        if item["id"] in seen_ids:
+            continue
+        seen_ids.add(item["id"])
         start = item.get("start", {})
         end = item.get("end", {})
         events.append(CalendarEventItem(
@@ -299,7 +314,7 @@ async def list_user_calendars(
     current_user: User = Depends(get_current_user),
 ):
     """List all calendars accessible by the user"""
-    data = await read_google_calendar("users/me/calendarList", current_user.id, {"maxResults": 100})
+    items = await list_google_calendar_items("users/me/calendarList", current_user.id, {"maxResults": 100})
     return [
         {
             "id": cal["id"],
@@ -307,7 +322,7 @@ async def list_user_calendars(
             "primary": cal.get("primary", False),
             "background_color": cal.get("backgroundColor"),
         }
-        for cal in data.get("items", [])
+        for cal in items
     ]
 
 
