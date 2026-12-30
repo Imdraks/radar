@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import List, Optional
 from fastapi import Request, APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func, and_, or_, case
+from sqlalchemy import func, and_, or_, case, select
 
 from app.db.session import get_db
 from app.db.models.agency import (
@@ -671,9 +671,18 @@ async def delete_client(
     client = db.query(Client).filter(
         Client.id == client_id,
         Client.workspace_id == ws_id
-    ).first()
+    ).with_for_update().first()
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
+
+    # The client lock serializes this check with foreign-key references created concurrently.
+    linked_project = select(Project.id).where(Project.client_id == client.id).exists()
+    linked_deal = select(Deal.id).where(Deal.client_id == client.id).exists()
+    if db.scalar(select(or_(linked_project, linked_deal))):
+        raise HTTPException(
+            status_code=409,
+            detail="Ce client est lié à un projet ou à un dossier du pipeline.",
+        )
     
     # Delete or unlink BillingClient first
     delete_billing_client_for_crm(db, client_id)

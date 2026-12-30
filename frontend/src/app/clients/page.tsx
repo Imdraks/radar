@@ -4,6 +4,7 @@ import { workspaceFetch } from "@/lib/workspace-fetch";
 
 import { useState, useEffect, Suspense } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
   Building2,
   Plus,
@@ -206,11 +207,16 @@ function ClientsContent() {
         method: "DELETE",
         headers: getAuthHeaders(),
       });
-      if (!res.ok) throw new Error("Failed to delete client");
+      if (!res.ok) {
+        const error = await res.json().catch(() => null);
+        const detail = res.status === 409 && typeof error?.detail === "string" ? error.detail : null;
+        throw new Error(detail ?? "Impossible de supprimer ce client.");
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["clients"] });
     },
+    onError: (error) => toast.error(error.message),
   });
 
   const resetForm = () => {
@@ -464,7 +470,7 @@ function ClientsContent() {
                     </div>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="icon" className="h-8 w-8">
+                        <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={`Actions pour ${client.name}`}>
                           <MoreVertical className="h-4 w-4" />
                         </Button>
                       </DropdownMenuTrigger>
@@ -475,6 +481,7 @@ function ClientsContent() {
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           className="text-destructive"
+                          disabled={deleteMutation.isPending}
                           onClick={() => {
                             if (confirm(`Supprimer le client "${client.name}" ?`)) {
                               deleteMutation.mutate(client.id);
@@ -622,21 +629,21 @@ function ClientsContent() {
                     
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <Label htmlFor={`contact-name-${index}`}>Nom</Label>
+                        <Label htmlFor={`contact-name-${index}`}>Nom complet</Label>
                         <Input
                           id={`contact-name-${index}`}
                           value={contact.name}
                           onChange={(e) => updateContact(index, "name", e.target.value)}
-                          placeholder="Dupont"
+                          placeholder="Camille Dupont"
                         />
                       </div>
                       <div>
-                        <Label htmlFor={`contact-role-${index}`}>Prénom</Label>
+                        <Label htmlFor={`contact-role-${index}`}>Fonction</Label>
                         <Input
                           id={`contact-role-${index}`}
                           value={contact.role || ""}
                           onChange={(e) => updateContact(index, "role", e.target.value)}
-                          placeholder="Jean"
+                          placeholder="Responsable de projet"
                         />
                       </div>
                     </div>
