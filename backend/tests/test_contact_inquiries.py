@@ -1,7 +1,7 @@
 """Real inbox persistence and first-open mail; no real email or broker calls."""
 
 from datetime import datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 from unittest.mock import AsyncMock
 import asyncio
 import pytest
@@ -82,6 +82,32 @@ def test_failed_persistence_never_reports_success_or_exposes_the_request(
     assert response.json()["detail"]["code"] == "CONTACT_UNAVAILABLE"
     assert "SECRET DATABASE DETAIL" not in response.text + caplog.text
     assert db_session.query(ContactInquiry).count() == 0
+
+
+def test_public_submission_can_be_retried_without_creating_another_inquiry(
+    client, db_session, queue
+):
+    headers = {"Idempotency-Key": str(uuid4())}
+    first = client.post("/api/v1/contact", json=BODY, headers=headers)
+    retry = client.post("/api/v1/contact", json=BODY, headers=headers)
+    assert first.status_code == retry.status_code == 200
+    assert first.json()["reference"] == retry.json()["reference"]
+    assert db_session.query(ContactInquiry).count() == 1
+    assert queue == []
+
+    conflict = client.post(
+        "/api/v1/contact", json={**BODY, "email": "other@example.com"}, headers=headers
+    )
+    assert conflict.status_code == 409
+    assert BODY["email"] not in conflict.text
+    assert BODY["message"] not in conflict.text
+
+    independent = client.post(
+        "/api/v1/contact", json=BODY, headers={"Idempotency-Key": str(uuid4())}
+    )
+    assert independent.status_code == 200
+    assert independent.json()["reference"] != first.json()["reference"]
+    assert db_session.query(ContactInquiry).count() == 2
 
 
 def test_only_superadmin_can_list_open_or_manage_an_inquiry(client, headers, queue):

@@ -40,6 +40,7 @@ export default function ContactPage() {
   const panel = useRef<HTMLDivElement>(null);
   const mounted = useRef(false);
   const sending = useRef(false);
+  const attempt = useRef<{ payload: string; key: string } | null>(null);
   const isSuccess = status === 'success';
 
   useEffect(() => {
@@ -89,9 +90,14 @@ export default function ContactPage() {
     setStatus('loading');
     setError('');
     try {
-      await submitContactMessage({ ...form, name: form.name.trim(), email: form.email.trim(),
+      const payload = JSON.stringify({ ...form, name: form.name.trim(), email: form.email.trim(),
         company: form.company.trim(), phone: form.phone.trim(), message: form.message.trim(),
         privacy_notice_version: '2026-11-13' });
+      if (attempt.current?.payload !== payload) {
+        attempt.current = { payload, key: crypto.randomUUID() };
+      }
+      await submitContactMessage(payload, attempt.current.key);
+      attempt.current = null;
       setStatus('success');
     } catch (failure) {
       setStatus('error');
@@ -112,7 +118,7 @@ export default function ContactPage() {
           <span className="radar-contact-success-mark"><Check size={28} strokeWidth={1.8} /></span>
           <p className="radar-contact-kicker">La suite commence maintenant</p>
           <h2 tabIndex={-1}>Demande enregistrée.<br /><span>Merci, {form.name.trim().split(/\s+/)[0]}.</span></h2>
-          <p>Votre demande est disponible pour notre équipe Radar. Vous recevrez un e-mail lorsque votre dossier sera ouvert.</p>
+          <p>Votre demande est disponible pour l’équipe Radar. Si l’envoi d’e-mails est disponible, un accusé vous sera adressé à l’ouverture du dossier.</p>
           <Button asChild className="mt-7 rounded-full px-6"><Link href="/">Retour à l’accueil<ArrowUpRight size={16} className="ml-2" /></Link></Button>
         </div> : <form method="post" onSubmit={submit} aria-describedby="contact-privacy" className="radar-contact-form">
           <noscript><p className="radar-contact-error">Ce formulaire par étapes nécessite JavaScript. Vous pouvez aussi utiliser le <Link href="/legal">contact publié dans les mentions légales</Link>.</p></noscript>
