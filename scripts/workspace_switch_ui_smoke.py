@@ -74,12 +74,12 @@ async def main():
                             ]
                         }
                     }
-                elif path.endswith("/agency/projects"):
+                elif path.endswith("/agency/projects/search"):
                     assert selected in {"1", "2"}
                     if selected == "1":
                         await asyncio.sleep(1.5)
                     label = "A" if selected == "1" else "B"
-                    data = [
+                    data = {"total": 1, "items": [
                         {
                             "id": int(selected) * 10,
                             "name": "TEST Project " + label,
@@ -94,7 +94,7 @@ async def main():
                             "days_until_deadline": None,
                             "budget": None,
                         }
-                    ]
+                    ]}
                 elif path.endswith("/agency/clients") or path.endswith("/agency/deals"):
                     data = []
                 elif path.endswith("/agency/dashboard"):
@@ -156,12 +156,12 @@ async def main():
             await page.get_by_text("TEST Project B", exact=True).wait_for()
             assert not await page.get_by_text("TEST Project A", exact=True).count()
             initial_projects = [
-                id for path, id in calls if path.endswith("/agency/projects")
+                id for path, id in calls if path.endswith("/agency/projects/search")
             ]
             assert initial_projects and set(initial_projects) == {"2"}, initial_projects
             await picker()
             async with page.expect_request(
-                lambda request: urlparse(request.url).path.endswith("/agency/projects")
+                lambda request: urlparse(request.url).path.endswith("/agency/projects/search")
                 and parse_qs(urlparse(request.url).query).get("workspace_id") == ["1"]
             ):
                 await select("A")
@@ -174,7 +174,7 @@ async def main():
                 await page.evaluate("localStorage.getItem('current_workspace_id')")
                 == "2"
             )
-            assert [id for path, id in calls if path.endswith("/agency/projects")][
+            assert [id for path, id in calls if path.endswith("/agency/projects/search")][
                 -1
             ] == "2"
             assert not errors, errors

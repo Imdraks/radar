@@ -56,6 +56,9 @@ async def main():
     if path.endswith('/agency/clients/search'):
      assert route.request.method=='POST'
      await route.fulfill(status=200,json={'items':[],'has_more':False});return
+    if path.endswith('/agency/projects/search'):
+     assert route.request.method=='POST'
+     await route.fulfill(status=200,json={'items':[],'total':0});return
     if path.endswith('/agency/clients/summary'):
      await route.fulfill(status=200,json={'client_count':0,'active_projects_count':0,'active_deals_count':0,'total_value':0});return
     if route.request.method=='POST':

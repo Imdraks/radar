@@ -160,6 +160,68 @@ def test_crm_directory_search_and_totals_cover_the_entire_workspace(
     }
 
 
+def test_project_directory_search_and_production_respect_workspace(
+    client, db_session, actors, headers
+):
+    from app.db.models.agency import Client, Deliverable, DeliverableStatus, Project, ProjectStatus
+
+    workspace, other_workspace = actors[1]
+    legacy_client = Client(workspace_id=workspace.id, name="Client_nord")
+    current_client = Client(workspace_id=workspace.id, name="ClientXnord")
+    foreign_client = Client(workspace_id=other_workspace.id, name="Client_nord")
+    db_session.add_all([legacy_client, current_client, foreign_client])
+    db_session.flush()
+    legacy = Project(name="Projet historique", client_id=legacy_client.id, status=ProjectStatus.ARCHIVED)
+    db_session.add(legacy)
+    db_session.flush()
+    projects = [
+        Project(name=f"Nouveau projet {index:02}", client_id=current_client.id, workspace_id=workspace.id)
+        for index in range(50)
+    ]
+    foreign = Project(name="Projet historique", client_id=foreign_client.id, workspace_id=other_workspace.id)
+    db_session.add_all([*projects, foreign])
+    db_session.flush()
+    db_session.add_all([
+        Deliverable(name="Livrable en attente", project_id=legacy.id),
+        Deliverable(name="Livrable approuvé", project_id=legacy.id, status=DeliverableStatus.APPROVED),
+        Deliverable(name="Autre projet", project_id=projects[0].id),
+        Deliverable(name="Autre espace", project_id=foreign.id),
+    ])
+    db_session.commit()
+    authorization = headers(3)
+    path = "/api/v1/agency/projects"
+
+    first = client.post(path + "/search", headers=authorization, json={"limit": 50})
+    assert first.status_code == 200, first.text
+    assert first.headers["Cache-Control"] == "no-store"
+    assert first.json()["total"] == 51
+    assert [row["id"] for row in first.json()["items"]] == [project.id for project in reversed(projects)]
+
+    last = client.post(path + "/search", headers=authorization, json={"skip": 50})
+    assert last.status_code == 200, last.text
+    [item] = last.json()["items"]
+    assert (item["id"], item["deliverables_count"], item["progress_percent"]) == (legacy.id, 2, 50)
+
+    for term in ("CLIENT_NORD", "HISTORIQUE"):
+        matching = client.post(path + "/search", headers=authorization, json={"search": term})
+        assert matching.status_code == 200, matching.text
+        assert matching.json() == {"total": 1, "items": [item]}
+        assert client.post(
+            path + "/search", headers=authorization, json={"search": term, "status": "active"}
+        ).json() == {"total": 0, "items": []}
+
+    assert client.post(
+        path + "/search", headers=authorization, params={"workspace_id": other_workspace.id}, json={}
+    ).status_code == 403
+    assert client.get(f"{path}/{foreign.id}", headers=authorization).status_code == 404
+    board = client.get("/api/v1/agency/production", headers=authorization, params={"project_id": legacy.id})
+    assert board.status_code == 200, board.text
+    assert board.json()["total_items"] == 2
+    assert {row["name"] for column in board.json()["columns"] for row in column["items"]} == {
+        "Livrable en attente", "Livrable approuvé",
+    }
+
+
 def test_capture_preserves_selected_multiword_mentions(client, actors, headers):
     workspace = actors[1][0]
     path = f"/api/v1/inbox?workspace_id={workspace.id}"

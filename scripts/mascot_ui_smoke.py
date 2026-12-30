@@ -26,7 +26,9 @@ async def setup(browser, width, plan, admin, reduced='no-preference', welcome_se
     features = get_plan_features(Plan(plan))
     async def api(route):
         path = urlparse(route.request.url).path
-        if route.request.method not in ['GET','HEAD'] and path != '/api/v1/agency/clients/search':
+        if route.request.method not in ['GET','HEAD'] and path not in {
+            '/api/v1/agency/clients/search', '/api/v1/agency/projects/search',
+        }:
             mutations.append((path, route.request.method))
         if path.endswith('/auth/me'):
             data = {'id':1,'email':'mascot@example.com','full_name':'TEST Mascot','is_active':True,'is_superuser':admin,'role':'admin' if admin else 'viewer','created_at':'2026-01-01T00:00:00'}

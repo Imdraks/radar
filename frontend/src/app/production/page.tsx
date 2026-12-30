@@ -1,7 +1,8 @@
 'use client';
 import { workspaceFetch } from "@/lib/workspace-fetch";
 
-import { useState, useEffect } from 'react';
+import { Suspense, useState, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
 import {
   FileText,
@@ -20,7 +21,7 @@ import {
 import { RadarSpinner } from '@/components/ui/radar-loader';
 import Link from 'next/link';
 import { AppLayoutWithOnboarding, ProtectedRoute } from "@/components/layout";
-import { useWorkspaceWrite } from "@/store/subscriptionStore";
+import { useSubscriptionStore, useWorkspaceWrite } from "@/store/subscriptionStore";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -77,17 +78,38 @@ export default function ProductionPage() {
   return (
     <ProtectedRoute>
       <AppLayoutWithOnboarding>
-        <ProductionContent />
+        <Suspense fallback={<p role="status">Chargement de la production…</p>}>
+          <ProductionScope />
+        </Suspense>
       </AppLayoutWithOnboarding>
     </ProtectedRoute>
   );
 }
 
-function ProductionContent() {
+function ProductionScope() {
+  const rawProject = useSearchParams().get('project_id');
+  const workspaceId = useSubscriptionStore(state => state.subscription?.workspace_id);
+  const parsedProject = Number(rawProject);
+  const projectId = rawProject === null ? undefined : parsedProject;
+  if (rawProject !== null && (!/^[1-9]\d*$/.test(rawProject) || !Number.isSafeInteger(parsedProject) || parsedProject > 2147483647)) {
+    return (
+      <div className="space-y-3 rounded-xl border p-5">
+        <h1 className="text-xl font-semibold">Production</h1>
+        <p role="alert">La référence du projet est invalide.</p>
+        <Link href="/production" className="text-primary underline">Voir toute la production</Link>
+      </div>
+    );
+  }
+  if (workspaceId === undefined) return null;
+  return <ProductionContent key={`${workspaceId}:${projectId ?? 'all'}`} workspaceId={workspaceId} projectId={projectId} />;
+}
+
+function ProductionContent({ workspaceId, projectId }: { workspaceId: number; projectId?: number }) {
   const canWrite = useWorkspaceWrite();
   const [data, setData] = useState<ProductionData | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
   const [draggedItem, setDraggedItem] = useState<ProductionItem | null>(null);
   const [moving, setMoving] = useState(false);
@@ -104,9 +126,10 @@ function ProductionContent() {
   }>({ name: '', type: '', due_date: '', link: '' });
 
   // Form state
+  const selectedProjectId = projectId?.toString() ?? '';
   const [newDeliverable, setNewDeliverable] = useState({
     name: '',
-    project_id: '',
+    project_id: selectedProjectId,
     type: '',
     due_date: '',
     link: '',
@@ -114,25 +137,35 @@ function ProductionContent() {
   });
 
   const fetchData = async () => {
+    setLoadError('');
     try {
       const token = localStorage.getItem('access_token');
+      const workspace = `workspace_id=${workspaceId}`;
+      const scope = projectId === undefined ? workspace : `${workspace}&project_id=${projectId}`;
+      const projectsPath = projectId === undefined ? '/api/v1/agency/projects' : `/api/v1/agency/projects/${projectId}`;
       const [productionRes, projectsRes] = await Promise.all([
-        workspaceFetch('/api/v1/agency/production', {
+        workspaceFetch(`/api/v1/agency/production?${scope}`, {
           headers: { 'Authorization': `Bearer ${token}` },
         }),
-        workspaceFetch('/api/v1/agency/projects', {
+        workspaceFetch(`${projectsPath}?${workspace}`, {
           headers: { 'Authorization': `Bearer ${token}` },
         }),
       ]);
       
-      if (productionRes.ok) {
-        setData(await productionRes.json());
+      if (projectId !== undefined && projectsRes.status === 404) {
+        setLoadError('Ce projet est introuvable dans cet espace.');
+        return;
       }
+      if (!productionRes.ok || (projectId !== undefined && !projectsRes.ok)) {
+        throw new Error('Production indisponible');
+      }
+      setData(await productionRes.json());
       if (projectsRes.ok) {
-        setProjects(await projectsRes.json());
+        const result = await projectsRes.json();
+        setProjects(projectId === undefined ? result : [result]);
       }
-    } catch (err) {
-      console.error('Failed to fetch production:', err);
+    } catch {
+      setLoadError('Impossible de charger la production.');
     } finally {
       setLoading(false);
     }
@@ -196,7 +229,7 @@ function ProductionContent() {
       
       if (response.ok) {
         setShowAddModal(false);
-        setNewDeliverable({ name: '', project_id: '', type: '', due_date: '', link: '', notes: '' });
+        setNewDeliverable({ name: '', project_id: selectedProjectId, type: '', due_date: '', link: '', notes: '' });
         await fetchData();
       }
     } catch (err) {
@@ -287,6 +320,17 @@ function ProductionContent() {
     );
   }
 
+  if (loadError) {
+    return (
+      <div className="space-y-3 rounded-xl border bg-card p-5">
+        <h1 className="text-xl font-semibold">Production</h1>
+        <p role="alert">{loadError}</p>
+        {projectId !== undefined && <Link href="/production" className="block text-primary underline">Voir toute la production</Link>}
+        <button type="button" className="rounded-lg border px-3 py-2" onClick={() => void fetchData()}>Réessayer</button>
+      </div>
+    );
+  }
+
   const totalItems = data?.total_items ?? 0;
   const selectedStatus = data?.columns.find(column => column.status === selectedItem?.status);
 
@@ -297,6 +341,12 @@ function ProductionContent() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-[28px] font-semibold tracking-tight text-foreground">Production</h1>
+            {projectId !== undefined && (
+              <p className="flex flex-wrap items-baseline gap-2 text-sm text-muted-foreground">
+                <Link href={`/projects/${projectId}`} className="font-medium text-primary underline">{projects[0]?.name}</Link>
+                <Link href="/production" className="underline">Voir toute la production</Link>
+              </p>
+            )}
             <p className="text-gray-600">
               {totalItems} {totalItems > 1 ? 'livrables' : 'livrable'} en cours
             </p>
@@ -500,6 +550,7 @@ function ProductionContent() {
                 </label>
                 <select
                   required
+                  disabled={projectId !== undefined}
                   value={newDeliverable.project_id}
                   onChange={(e) => setNewDeliverable({ ...newDeliverable, project_id: e.target.value })}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
