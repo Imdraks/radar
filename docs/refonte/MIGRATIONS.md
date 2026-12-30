@@ -70,3 +70,7 @@ Ajoute `legal_bundles`, `legal_acceptances` et `subscription_requests.contract_a
 ## 056 — Avoirs totaux
 
 Ajoute `credit_notes` et `invoices.credited_at` nullable. La facture d'origine et ses paiements restent conservés ; les documents déjà présents ne sont pas convertis en avoirs. Un avoir total reprend les montants et mentions figés, reçoit une série transactionnelle AVO et bloque les nouveaux paiements sur l'original. Aucun remboursement automatique ni suppression n'est effectué. Downgrade refusé dès qu'un avoir ou marquage existe ; prévoir archivage et plan comptable de retour manuel.
+
+## 071 — Signature sur place des devis et factures
+
+L’option est désactivée sur les documents existants. La migration ajoute l’attestation horodatée et l’exemplaire signé chiffré, rattachés au document et à son espace. La restauration doit inclure les clés de chiffrement applicatives qui permettent de relire ces fichiers. Avant toute reprise, vérifier qu’un exemplaire signé de recette reste consultable et exportable après restauration. Le downgrade refuse de supprimer les signatures déjà recueillies.

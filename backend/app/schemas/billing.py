@@ -149,6 +149,7 @@ class QuoteCreate(QuoteBase):
     client_id: Optional[int] = None
     opportunity_id: Optional[int] = None
     items: List[QuoteItemCreate] = Field(default_factory=list)
+    onsite_signature_enabled: bool = False
 
 
 class QuoteUpdate(BaseModel):
@@ -181,6 +182,8 @@ class QuoteResponse(QuoteBase):
     discount_amount: Decimal
     total: Decimal
     invoice_id: Optional[int]
+    onsite_signature_enabled: bool = False
+    onsite_signed_at: Optional[datetime] = None
     # Drive integration
     drive_doc_id: Optional[str] = None
     drive_pdf_id: Optional[str] = None
@@ -278,6 +281,7 @@ class InvoiceCreate(InvoiceBase):
     client_id: Optional[int] = None
     opportunity_id: Optional[int] = None
     items: List[InvoiceItemCreate] = Field(default_factory=list)
+    onsite_signature_enabled: bool = False
 
 
 class InvoiceUpdate(BaseModel):
@@ -315,6 +319,8 @@ class InvoiceResponse(InvoiceBase):
     client_id: Optional[int]
     opportunity_id: Optional[int]
     source_quote_id: Optional[int]
+    onsite_signature_enabled: bool = False
+    onsite_signed_at: Optional[datetime] = None
     status: InvoiceStatus
     subtotal: Decimal
     tax_amount: Decimal

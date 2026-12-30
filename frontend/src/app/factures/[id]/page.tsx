@@ -5,6 +5,7 @@ import {
   BillingDocumentLines, BillingSaveActions, billingDocumentIsDirty, billingDraftTotals,
   formatBillingAmount as formatCurrency, type BillingLine,
 } from '@/components/billing/BillingDocumentLines';
+import { OnsiteSignature } from '@/components/billing/OnsiteSignature';
 import { workspaceFetch } from "@/lib/workspace-fetch";
 
 import { useState, useEffect } from 'react';
@@ -54,6 +55,8 @@ interface Client {
 interface Invoice {
   id: number;
   reference: string;
+  onsite_signature_enabled?: boolean;
+  onsite_signed_at?: string | null;
   title: string;
   description?: string;
   legal_details?: InvoiceLegalDetails | null;
@@ -591,6 +594,16 @@ export default function InvoiceDetailPage() {
       </div>
 
       {hasChanges && <BillingSaveActions saving={saving} onCancel={discardEdits} onSave={saveInvoice} />}
+
+      {invoice.onsite_signature_enabled && (
+        <OnsiteSignature
+          key={invoice.id}
+          kind="invoices"
+          id={invoice.id}
+          signedAt={invoice.onsite_signed_at}
+          blockedReason={editing ? 'Terminez la modification de la facture pour la faire signer.' : invoice.status === 'DRAFT' ? 'Émettez la facture avant de la faire signer.' : invoice.status === 'CANCELLED' || invoice.credited_at ? 'Cette facture est close.' : undefined}
+        />
+      )}
 
       {invoice.status === 'DRAFT' && (
         <fieldset disabled={editing} className="min-w-0">

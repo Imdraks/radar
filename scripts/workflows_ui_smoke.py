@@ -62,6 +62,33 @@ async def check_billing_editor(page, width):
         await expect(actions).to_have_count(0)
         await page.reload(wait_until="domcontentloaded")
         await expect(edited).to_be_visible()
+        if width == 390 and path == "devis":
+            await page.get_by_role("link", name="Faire signer au client").click()
+            await page.wait_for_url("**/devis/31/signature")
+            await expect(page.get_by_role("dialog")).to_have_count(0)
+            signing = page.get_by_role("main")
+            progression = signing.get_by_role("progressbar", name="Progression de la signature")
+            await expect(progression).to_have_attribute("aria-valuenow", "1")
+            await expect(signing.get_by_role("link", name="Ouvrir le PDF complet")).to_have_attribute("href", re.compile("^blob:"))
+            await signing.get_by_role("button", name="Continuer", exact=True).click()
+            await expect(progression).to_have_attribute("aria-valuenow", "2")
+            await signing.get_by_label("Nom et prénom du signataire").fill("Camille de Recette")
+            await signing.get_by_role("checkbox").check()
+            await signing.get_by_role("button", name="Continuer", exact=True).click()
+            await expect(progression).to_have_attribute("aria-valuenow", "3")
+            confirm = signing.get_by_role("button", name="Enregistrer la signature", exact=True)
+            await expect(confirm).to_be_disabled()
+            pad = signing.locator("canvas")
+            await pad.scroll_into_view_if_needed()
+            area = await pad.bounding_box()
+            assert area
+            await page.mouse.move(area["x"] + 20, area["y"] + 35)
+            await page.mouse.down()
+            await page.mouse.move(area["x"] + 85, area["y"] + 18, steps=6)
+            await page.mouse.up()
+            await confirm.click()
+            await expect(signing.get_by_role("heading", name="Devis signé.")).to_be_visible()
+            await expect(page.get_by_role("button", name="Télécharger l’exemplaire signé")).to_be_visible()
     await page.set_viewport_size({"width": width, "height": 960})
 
 
@@ -75,7 +102,12 @@ async def main():
                 viewport={"width": width, "height": 960}, locale="fr-FR"
             )
             await context.add_init_script(
-                "localStorage.setItem('access_token','TEST-workflows');localStorage.setItem('current_workspace_id','1');localStorage.setItem('opportunities-radar-welcome-shown-v2','true');localStorage.setItem('cookie-consent',JSON.stringify({version:'2026-11-13',chosenAt:new Date().toISOString(),analytics:'denied'}));"
+                "if (window === window.top) {"
+                "localStorage.setItem('access_token','TEST-workflows');"
+                "localStorage.setItem('current_workspace_id','1');"
+                "localStorage.setItem('opportunities-radar-welcome-shown-v2','true');"
+                "localStorage.setItem('cookie-consent',JSON.stringify({version:'2026-11-13',chosenAt:new Date().toISOString(),analytics:'denied'}));"
+                "}"
             )
             templates = []
             errors = []
@@ -109,6 +141,7 @@ async def main():
                     "discount_amount": "0",
                     "total": "216.00",
                     "amount_paid": "0",
+                    "onsite_signature_enabled": kind == "quotes",
                     "items": [{
                         "id": 15, "position": 0, "description": LONG_BILLING_LINE, "quantity": "2.00",
                         "unit": "heures", "unit_price": "90.00", "line_total": "180.00",
@@ -192,6 +225,25 @@ async def main():
                         document["items"][0].update(payload["items"][0])
                         document["updated_at"] = "2026-11-27T10:00:00"
                     data = document
+                elif path == "/api/v1/billing/quotes/31/onsite-signature/preview":
+                    data = {
+                        "reference": "DEV-2026-001",
+                        "pdf_base64": "JVBERi0xLjQKJSVFT0YK",
+                        "document_sha256": "a" * 64,
+                        "document_version": billing_documents["quotes"]["updated_at"],
+                        "attestation": "Je déclare avoir lu ce devis et j’accepte son contenu et ses conditions.",
+                    }
+                elif path == "/api/v1/billing/quotes/31/onsite-signature":
+                    payload = route.request.post_data_json
+                    assert route.request.method == "POST"
+                    assert parse_qs(url.query) == {"workspace_id": ["1"]}
+                    assert payload["signer_name"] == "Camille de Recette" and payload["consent"] is True
+                    assert payload["document_sha256"] == "a" * 64
+                    assert payload["document_version"] == billing_documents["quotes"]["updated_at"]
+                    assert payload["signature_png"].startswith("iVBOR")
+                    signed_at = "2026-11-27T11:00:00Z"
+                    billing_documents["quotes"].update(status="ACCEPTED", onsite_signed_at=signed_at)
+                    data, status = {"signed_at": signed_at}, 201
                 elif path.endswith("/workbench/templates"):
                     assert parse_qs(url.query).get("workspace_id") == ["1"]
                     if route.request.method == "POST":

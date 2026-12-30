@@ -68,6 +68,8 @@ interface Quote {
   title: string;
   description?: string;
   status: 'DRAFT' | 'SENT' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED' | 'INVOICED';
+  onsite_signature_enabled?: boolean;
+  onsite_signed_at?: string | null;
   issue_date: string;
   validity_date?: string;
   client_id?: number;
@@ -107,6 +109,7 @@ export default function QuotesPage() {
     description: '',
     client_id: '',
     validity_days: 30,
+    onsite_signature_enabled: false,
   });
 
   const fetchQuotes = async () => {
@@ -156,6 +159,11 @@ export default function QuotesPage() {
       return;
     }
     
+    if (newQuote.onsite_signature_enabled && !newQuote.client_id) {
+      toast.error('Choisissez un client pour faire signer le document.');
+      return;
+    }
+
     setCreating(true);
     try {
       const token = localStorage.getItem('access_token');
@@ -172,6 +180,7 @@ export default function QuotesPage() {
           title: newQuote.title,
           description: newQuote.description,
           client_id: newQuote.client_id ? parseInt(newQuote.client_id) : null,
+          onsite_signature_enabled: newQuote.onsite_signature_enabled,
           validity_date: validityDate.toISOString().split('T')[0],
         }),
       });
@@ -180,7 +189,7 @@ export default function QuotesPage() {
         const quote = await res.json();
         toast.success('Devis créé avec succès');
         setShowCreateDialog(false);
-        setNewQuote({ title: '', description: '', client_id: '', validity_days: 30 });
+        setNewQuote({ title: '', description: '', client_id: '', validity_days: 30, onsite_signature_enabled: false });
         router.push(`/devis/${quote.id}`);
       } else {
         const error = await res.json();
@@ -489,7 +498,7 @@ export default function QuotesPage() {
                               </DropdownMenuItem>
                             )}
                             <DropdownMenuSeparator />
-                            {quote.status !== 'INVOICED' && (
+                            {quote.status !== 'INVOICED' && !quote.onsite_signed_at && (
                               <DropdownMenuItem 
                                 onClick={(e) => { e.stopPropagation(); deleteQuote(quote.id); }}
                                 className="text-red-600"
@@ -563,6 +572,15 @@ export default function QuotesPage() {
                 onChange={(e) => setNewQuote({ ...newQuote, validity_days: parseInt(e.target.value) || 30 })}
               />
             </div>
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1 h-4 w-4 shrink-0"
+                checked={newQuote.onsite_signature_enabled}
+                onChange={event => setNewQuote({ ...newQuote, onsite_signature_enabled: event.target.checked })}
+              />
+              <span>Faire signer le client sur place</span>
+            </label>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowCreateDialog(false)}>

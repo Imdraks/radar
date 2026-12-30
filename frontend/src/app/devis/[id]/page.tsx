@@ -3,6 +3,7 @@ import {
   BillingDocumentLines, BillingSaveActions, BillingTotals, billingDocumentIsDirty, billingDraftTotals,
   formatBillingAmount as formatCurrency, type BillingLine,
 } from '@/components/billing/BillingDocumentLines';
+import { OnsiteSignature } from '@/components/billing/OnsiteSignature';
 import { workspaceFetch } from "@/lib/workspace-fetch";
 
 import { useState, useEffect } from 'react';
@@ -49,6 +50,8 @@ interface Client {
 interface Quote {
   id: number;
   reference: string;
+  onsite_signature_enabled?: boolean;
+  onsite_signed_at?: string | null;
   title: string;
   description?: string;
   status: 'DRAFT' | 'SENT' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED' | 'INVOICED';
@@ -586,6 +589,16 @@ export default function QuoteDetailPage() {
           </div>
 
           {hasChanges && <BillingSaveActions saving={saving} onCancel={discardEdits} onSave={saveQuote} />}
+
+          {quote.onsite_signature_enabled && (
+            <OnsiteSignature
+              key={quote.id}
+              kind="quotes"
+              id={quote.id}
+              signedAt={quote.onsite_signed_at}
+              blockedReason={editing ? 'Terminez la modification du devis pour le faire signer.' : !isEditable && quote.status !== 'ACCEPTED' ? 'Ce devis est clos.' : undefined}
+            />
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Main Content */}
