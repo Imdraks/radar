@@ -70,6 +70,57 @@ def test_rights_history_can_reach_older_own_requests(client, headers, actors, db
     assert [item["id"] for item in last.json()] == [rows[0].id]
 
 
+def test_authenticated_retry_recovers_only_the_same_request(
+    client, headers, actors, db_session
+):
+    path = "/api/v1/privacy/requests"
+    payload = {"kind": "access", "details": "Demande de recette à reprendre"}
+    email = "requester@example.com"
+    actors[0][0].email = email
+    db_session.commit()
+    key = str(uuid4())
+    owner_headers = {**headers(), "Idempotency-Key": key}
+    first = client.post(path, headers=owner_headers, json=payload)
+    assert first.status_code == 201
+
+    retry = client.post(path, headers=owner_headers, json=payload)
+    assert retry.status_code == 201
+    assert retry.json() == first.json()
+    assert retry.headers["Cache-Control"] == "no-store"
+    case = db_session.get(PrivacyRequest, first.json()["id"])
+    assert len(case.audit_log) == 1
+    assert db_session.query(PrivacyRequest).count() == 1
+
+    conflicting_cases = [
+        (path, owner_headers, {**payload, "details": "Demande différente"}),
+        (path, {**headers(1), "Idempotency-Key": key}, payload),
+        (
+            f"{path}?workspace_id={actors[1][0].id}",
+            owner_headers, {**payload, "scope": "workspace"},
+        ),
+        (
+            "/api/v1/privacy/public-requests", {"Idempotency-Key": key},
+            {**payload, "email": email},
+        ),
+    ]
+    for conflicting_path, request_headers, body in conflicting_cases:
+        rejected = client.post(conflicting_path, headers=request_headers, json=body)
+        assert rejected.status_code == 409
+        assert set(rejected.json()) == {"detail"}
+    assert db_session.query(PrivacyRequest).count() == 1
+
+
+def test_personal_request_does_not_keep_workspace_context(client, headers, actors):
+    response = client.post(
+        "/api/v1/privacy/requests",
+        headers=headers(3),
+        params={"workspace_id": actors[1][0].id},
+        json={"kind": "rectification", "scope": "personal"},
+    )
+    assert response.status_code == 201
+    assert response.json()["workspace_id"] is None
+
+
 def test_operator_queue_paginates_and_keeps_terminal_records_searchable(
     client, headers, actors, db_session
 ):

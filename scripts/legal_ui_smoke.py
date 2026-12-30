@@ -99,6 +99,7 @@ async def check_personal_rights(browser, method, viewport):
     session = {"access_token": "fixture-access", "refresh_token": "fixture-refresh"}
     request_payload = {"kind": "access", "scope": "personal", "details": "Demande fictive"}
     requests = []
+    submission_keys = []
     subscription_denied = asyncio.Event()
 
     async def api(route):
@@ -149,6 +150,10 @@ async def check_personal_rights(browser, method, viewport):
             if route.request.method == "POST":
                 assert not url.query, "Personal request must not target a workspace"
                 requests.append(route.request.post_data_json)
+                submission_keys.append(UUID(route.request.headers["idempotency-key"]))
+                if method == "password" and len(requests) == 1:
+                    await route.abort()
+                    return
                 status, data = 201, {"id": 42}
             elif method == "password":
                 offset = parse_qs(url.query).get("offset", ["0"])[0]
@@ -189,16 +194,25 @@ async def check_personal_rights(browser, method, viewport):
         await expect(page.get_by_label("Objet", exact=True).locator("option[value=cancellation]")).to_have_count(0)
         await expect(page.get_by_label("Objet", exact=True).locator("option[value=switching]")).to_have_count(0)
         await expect(page.get_by_label("Périmètre", exact=True).locator("option[value=workspace]")).to_have_count(0)
-        await page.get_by_label("Précisions facultatives").fill(request_payload["details"])
-        await page.get_by_role("button", name="Enregistrer la demande").click()
-        await expect(page.get_by_role("status").filter(has_text="Demande n°42 enregistrée")).to_be_visible()
-        assert requests == [request_payload], requests
+        details = page.get_by_label("Précisions facultatives")
+        submit = page.get_by_role("button", name="Enregistrer la demande")
+        await details.fill(request_payload["details"])
+        await submit.click()
         if method == "password":
+            await expect(page.get_by_role("status").filter(has_text="La réception n’a pas pu être confirmée")).to_be_visible()
+            await expect(details).to_have_value(request_payload["details"])
+            await submit.click()
+        await expect(page.get_by_role("status").filter(has_text="Demande n°42 enregistrée")).to_be_visible()
+        if method == "password":
+            assert requests == [request_payload, request_payload]
+            assert len(set(submission_keys)) == 1
             await page.get_by_role("button", name="Page suivante").click()
             await expect(page.get_by_role("heading", name="N°31 · Accès · Réponse disponible")).to_be_visible()
             await expect(page.get_by_role("button", name="Page suivante")).to_be_disabled()
             await page.get_by_role("button", name="Page précédente").click()
             await expect(page.get_by_role("heading", name="N°41 · Accès · Réponse disponible")).to_be_visible()
+        else:
+            assert requests == [request_payload], requests
         if method == "password_setup":
             for entry in ["/account/workspaces", "/no-workspace"]:
                 await page.goto(BASE + entry)

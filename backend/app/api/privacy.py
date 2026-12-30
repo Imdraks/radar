@@ -99,23 +99,59 @@ def request_page(query, response: Response, offset: int, limit: int):
     return rows[:limit]
 
 
-def request_values(*, kind, scope, details, user_id=None, workspace_id=None, requester_email=None, notice_version=None):
+def record_request(
+    db: Session,
+    submission_key: Optional[UUID4],
+    *,
+    kind: str,
+    scope: str,
+    details: str,
+    user_id: Optional[int] = None,
+    workspace_id: Optional[int] = None,
+    requester_email: Optional[str] = None,
+    notice_version: Optional[str] = None,
+):
+    submitted = {
+        "kind": kind,
+        "scope": scope,
+        "details": details,
+        "user_id": user_id,
+        "workspace_id": workspace_id,
+        "requester_email": requester_email,
+    }
     now = datetime.utcnow()
     received = {"event": "received", "at": now.isoformat(), "by": user_id}
     if notice_version is not None:
         received["privacy_notice_version"] = notice_version
-    return dict(
-        user_id=user_id,
-        workspace_id=workspace_id,
-        requester_email=requester_email,
-        kind=kind,
-        scope=scope,
-        details=details,
-        response_due_at=now + relativedelta(months=1),
-        created_at=now,
-        updated_at=now,
-        audit_log=[received],
+    # A replay can return only the request recorded for this requester, scope and payload.
+    create = (
+        insert(PrivacyRequest)
+        .values(
+            **submitted,
+            submission_key=submission_key,
+            response_due_at=now + relativedelta(months=1),
+            created_at=now,
+            updated_at=now,
+            audit_log=[received],
+        )
+        .on_conflict_do_nothing(constraint="uq_privacy_requests_submission_key")
+        .returning(PrivacyRequest)
     )
+    try:
+        row = db.execute(create).scalar_one_or_none()
+        if row is None:
+            row = db.query(PrivacyRequest).filter_by(
+                submission_key=submission_key, **submitted
+            ).one_or_none()
+            if row is None or (row.audit_log or [{}])[0].get("privacy_notice_version") != notice_version:
+                raise HTTPException(409, "Cette référence d’envoi correspond à d’autres informations.")
+        data = serialize(row)
+        db.commit()
+        return data
+    except SQLAlchemyError:
+        db.rollback()
+        logger.warning("Privacy request could not be stored")
+        raise HTTPException(503, "Le service de demandes de droits est temporairement indisponible.") from None
 
 
 @router.post("/public-requests", status_code=201)
@@ -124,39 +160,16 @@ def submit_public_request(
     db: Session = Depends(get_db),
     submission_key: Optional[UUID4] = Header(None, alias="Idempotency-Key"),
 ):
-    create = (
-        insert(PrivacyRequest)
-        .values(
-            **request_values(
-                kind=data.kind,
-                scope="personal",
-                details=data.details,
-                requester_email=data.email,
-                notice_version=data.privacy_notice_version,
-            ),
-            submission_key=submission_key,
-        )
-        .on_conflict_do_nothing(constraint="uq_privacy_requests_submission_key")
-        .returning(PrivacyRequest.id)
+    row = record_request(
+        db,
+        submission_key,
+        kind=data.kind,
+        scope="personal",
+        details=data.details,
+        requester_email=data.email,
+        notice_version=data.privacy_notice_version,
     )
-    try:
-        case_number = db.execute(create).scalar_one_or_none()
-        if case_number is None:
-            row = db.query(PrivacyRequest).filter_by(submission_key=submission_key).one_or_none()
-            if not row or (
-                row.requester_email != data.email
-                or row.kind != data.kind
-                or row.details != data.details
-                or (row.audit_log or [{}])[0].get("privacy_notice_version") != data.privacy_notice_version
-            ):
-                raise HTTPException(409, "Cette référence d’envoi correspond à d’autres informations.")
-            case_number = row.id
-        db.commit()
-    except SQLAlchemyError:
-        db.rollback()
-        logger.warning("Public privacy request could not be stored")
-        raise HTTPException(503, "Le service de demandes de droits est temporairement indisponible.") from None
-    return {"id": case_number}
+    return {"id": row["id"]}
 
 
 @router.post("/requests", status_code=201)
@@ -165,32 +178,28 @@ def submit_request(
     workspace_id: Optional[int] = None,
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
+    submission_key: Optional[UUID4] = Header(None, alias="Idempotency-Key"),
 ):
     workspace = None
-    if workspace_id is not None:
-        selected = resolve_workspace_id(db, user, workspace_id)
-        workspace = db.query(Workspace).filter_by(id=selected).one()
-    if data.scope == "workspace" or data.kind in {"switching", "cancellation"}:
+    workspace_request = data.scope == "workspace" or data.kind in {"switching", "cancellation"}
+    if workspace_request:
+        if workspace_id is not None:
+            selected = resolve_workspace_id(db, user, workspace_id)
+            workspace = db.query(Workspace).filter_by(id=selected).one()
         if not workspace or not is_workspace_admin(db, user, workspace):
             raise HTTPException(
                 403,
                 "L’administrateur de cet espace doit demander sa résiliation ou sa réversibilité",
             )
-    # A calendar month, not an invented fixed 30-day GDPR deadline. Commercial
-    # switching deadlines are determined separately by the applicable contract/law.
-    row = PrivacyRequest(
-        **request_values(
-            user_id=user.id,
-            workspace_id=workspace.id if workspace else None,
-            kind=data.kind,
-            scope=data.scope,
-            details=data.details,
-        )
+    return record_request(
+        db,
+        submission_key,
+        user_id=user.id,
+        workspace_id=workspace.id if workspace else None,
+        kind=data.kind,
+        scope="workspace" if workspace_request else "personal",
+        details=data.details,
     )
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    return serialize(row)
 
 
 @router.get("/requests")
