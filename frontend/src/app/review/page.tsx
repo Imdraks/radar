@@ -7,6 +7,15 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { clientError } from "@/lib/platform-clients";
 import { activityTime } from "@/lib/activity";
+
+const publicReviewApi = axios.create({
+  baseURL: (process.env.NEXT_PUBLIC_API_URL ?? "") + "/api/v1/review",
+  adapter: "fetch",
+  withCredentials: false,
+  withXSRFToken: false,
+  fetchOptions: { referrerPolicy: "no-referrer" },
+});
+
 type Review = {
   name: string;
   link: string;
@@ -47,12 +56,8 @@ export default function ReviewPage() {
       }
       const controller = new AbortController();
       activeLink.current = { token, controller };
-      axios
-        .post(
-          (process.env.NEXT_PUBLIC_API_URL ?? "") + "/api/v1/review/resolve",
-          { token },
-          { signal: controller.signal },
-        )
+      publicReviewApi
+        .post("/resolve", { token }, { signal: controller.signal })
         .then((r) => {
           if (!controller.signal.aborted) setReview(r.data);
         })
@@ -77,8 +82,8 @@ export default function ReviewPage() {
     setBusy(true);
     setError("");
     try {
-      const r = await axios.post(
-        (process.env.NEXT_PUBLIC_API_URL ?? "") + "/api/v1/review/decide",
+      const r = await publicReviewApi.post(
+        "/decide",
         { token, name, feedback, decision },
         { signal: controller.signal },
       );
