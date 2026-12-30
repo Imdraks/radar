@@ -4,6 +4,7 @@ from datetime import datetime
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 import pytest
 from sqlalchemy import text
@@ -364,6 +365,50 @@ def test_deploy_checks_the_candidate_before_touching_services(tmp_path, approved
         assert not result.stdout
         assert git("rev-parse", "HEAD") == current
     assert not git("for-each-ref", "--format=%(refname)", "refs/radar-release")
+
+
+@pytest.mark.parametrize(
+    "url,valid",
+    [
+        ("https:", False),
+        ("https:///retention", False),
+        ("http://docs.example.invalid/retention", False),
+        ("https://docs.example.invalid:99999/retention", False),
+        ("https://reader@docs.example.invalid/retention", False),
+        ("https://docs.example.invalid/retention policy", False),
+        ("https://docs.example.invalid/retention", True),
+        ("https://docs.example.invalid:8443/retention?version=1", True),
+    ],
+)
+def test_release_gate_validates_document_urls(tmp_path, url, valid):
+    root = Path(__file__).resolve().parents[2]
+    config_path = Path("frontend/src/config/legal.json")
+    verifier_path = Path("scripts/check_release.py")
+    original = json.loads((root / config_path).read_text(encoding="utf-8"))
+    config = {name: value if value != "" else "recette" for name, value in original.items()}
+    config.update(
+        commercialReleaseEnabled=True, publisherType="individual", siret="12345678901234"
+    )
+    for name in (
+        "dpaUrl", "subprocessorsUrl", "salesTermsUrl", "exportProcedureUrl",
+        "transferSafeguardsUrl",
+    ):
+        config[name] = "https://docs.example.invalid/document"
+    config["retentionPolicyUrl"] = url
+    (tmp_path / config_path).parent.mkdir(parents=True)
+    (tmp_path / config_path).write_text(json.dumps(config), encoding="utf-8")
+    (tmp_path / verifier_path).parent.mkdir()
+    (tmp_path / verifier_path).write_bytes((root / verifier_path).read_bytes())
+
+    command = [sys.executable, str(tmp_path / verifier_path)]
+    template = subprocess.run([*command, "--check-template"], capture_output=True, text=True)
+    assert template.returncode == 0, template.stderr
+    checked = subprocess.run(command, capture_output=True, text=True)
+    if valid:
+        assert checked.returncode == 0, checked.stderr
+    else:
+        assert checked.returncode != 0
+        assert "retentionPolicyUrl" in checked.stderr
 
 
 @pytest.mark.parametrize(
