@@ -71,6 +71,7 @@ async def main():
                             "cockpit",
                             "projects",
                             "production",
+                            "calendar",
                             "events",
                             "discovery",
                             "assets",
