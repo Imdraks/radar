@@ -26,6 +26,7 @@ import {
   FolderOpen,
 } from 'lucide-react';
 import { RadarSpinner } from '@/components/ui/radar-loader';
+import { useWorkspaceWrite } from '@/store/subscriptionStore';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
@@ -167,15 +168,16 @@ export function AssetCard({ asset, showProject = true, onDelete, onViewProject }
         <Button
           size="sm"
           variant="ghost"
+          aria-label={`Ouvrir ${asset.name}`}
           onClick={handleOpen}
-          className="opacity-0 group-hover:opacity-100 transition-opacity"
+          className="transition-opacity lg:opacity-0 lg:group-hover:opacity-100 lg:focus-visible:opacity-100"
         >
           <ExternalLink className="h-4 w-4" />
         </Button>
         
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="ghost">
+            <Button size="sm" variant="ghost" aria-label={`Actions pour ${asset.name}`}>
               <MoreHorizontal className="h-4 w-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -890,6 +892,7 @@ export function AssetsList({
     page: 1,
     limit: 50,
   });
+  const canWrite = useWorkspaceWrite();
   const [showAddDialog, setShowAddDialog] = useState(false);
   
   // Update filters when projectId prop changes
@@ -941,13 +944,15 @@ export function AssetsList({
           className="min-w-0 flex-auto"
         />
         
-        <Button
-          onClick={() => setShowAddDialog(true)}
-          className="shrink-0 bg-purple-600 hover:bg-purple-700"
-        >
-          <Plus className="h-4 w-4 mr-2" />
-          Ajouter un asset
-        </Button>
+        {canWrite && (
+          <Button
+            onClick={() => setShowAddDialog(true)}
+            className="shrink-0 bg-purple-600 hover:bg-purple-700"
+          >
+            <Plus className="h-4 w-4 mr-2" />
+            Ajouter un asset
+          </Button>
+        )}
       </div>
       
       {/* Loading state */}
@@ -966,12 +971,14 @@ export function AssetsList({
             <p className="text-gray-500 mb-4">
               {filters.q || filters.type || filters.status
                 ? 'Aucun résultat pour ces filtres'
-                : 'Ajoutez des liens vers vos ressources'}
+                : canWrite ? 'Ajoutez des liens vers vos ressources' : 'Aucune ressource disponible'}
             </p>
-            <Button onClick={() => setShowAddDialog(true)} className="bg-purple-600 hover:bg-purple-700">
-              <Plus className="h-4 w-4 mr-2" />
-              Ajouter un asset
-            </Button>
+            {canWrite && (
+              <Button onClick={() => setShowAddDialog(true)} className="bg-purple-600 hover:bg-purple-700">
+                <Plus className="h-4 w-4 mr-2" />
+                Ajouter un asset
+              </Button>
+            )}
           </CardContent>
         </Card>
       )}
@@ -984,7 +991,7 @@ export function AssetsList({
               key={asset.id}
               asset={asset}
               showProject={showProjectColumn && !projectId}
-              onDelete={handleDelete}
+              onDelete={canWrite ? handleDelete : undefined}
               onViewProject={onViewProject}
             />
           ))}
@@ -1020,7 +1027,7 @@ export function AssetsList({
       
       {/* Add dialog */}
       <AddAssetDialog
-        open={showAddDialog}
+        open={canWrite && showAddDialog}
         onOpenChange={setShowAddDialog}
         projectId={projectId}
         projects={projects}

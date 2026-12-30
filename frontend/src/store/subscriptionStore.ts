@@ -17,7 +17,7 @@ export interface NavigationSections { [section: string]: NavItem[]; }
 export interface WorkspaceSubscription {
   workspace_id: number; workspace_name: string; plan: Plan; plan_display_name: string;
   enabled_packs: Pack[]; addons: Addon[]; max_seats: number; current_seats: number;
-  available_features: Feature[]; plan_expires_at?: string;
+  available_features: Feature[]; plan_expires_at?: string; can_write: boolean;
 }
 export interface PlanInfo {
   name: Plan; display_name: string; description: string; price_monthly: number | null;
@@ -94,6 +94,7 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
   reset: () => { ++fetchGeneration; set(initialState); },
 }));
 export const useFeature = (feature: Feature) => useSubscriptionStore(state => state.hasFeature(feature));
+export const useWorkspaceWrite = () => useSubscriptionStore(state => state.subscription?.can_write === true);
 export function useRouteAccess(path: string) {
   const canAccess = useSubscriptionStore(state => state.canAccessRoute(path));
   return { canAccess, isLocked: !canAccess, upgradeMessage: canAccess ? null : 'Consultez votre abonnement.' };

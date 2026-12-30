@@ -60,6 +60,34 @@ def test_selected_workspace_survives_repeated_dependency_resolution(
         assert subscription.json()["workspace_id"] == selected
 
 
+def test_current_subscription_reports_write_access_for_the_selected_workspace(
+    client, headers, collaborator, db_session
+):
+    user, spaces, _, projects = collaborator
+    membership = db_session.query(WorkspaceMember).filter_by(
+        workspace_id=spaces[1].id, user_id=user.id
+    ).one()
+    membership.role = WorkspaceRole.VIEWER
+    db_session.commit()
+    authorization = headers(0)
+
+    for workspace, expected in zip(spaces, [True, False]):
+        response = client.get(
+            f"/api/v1/subscription/current?workspace_id={workspace.id}",
+            headers=authorization,
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["can_write"] is expected
+
+    response = client.patch(
+        f"/api/v1/agency/projects/{projects[1].id}?workspace_id={spaces[1].id}",
+        headers=authorization,
+        json={"name": "TEST denied change"},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Workspace write permission required"
+
+
 def test_project_from_a_cannot_be_opened_or_modified_in_b_context(
     client, headers, collaborator
 ):

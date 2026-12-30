@@ -6,7 +6,13 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
-from app.api.deps import get_db, get_current_user, get_current_platform_admin, resolve_workspace_id
+from app.api.deps import (
+    can_write_workspace,
+    get_db,
+    get_current_user,
+    get_current_platform_admin,
+    resolve_workspace_id,
+)
 from app.db.models.workspace import Workspace, WorkspaceMember, WorkspaceRole
 from app.db.models.user import User
 from app.db.models.subscription_request import SubscriptionRequest
@@ -70,7 +76,11 @@ async def get_pricing_info():
 @router.get("/current")
 async def get_current_subscription(workspace_id: Optional[int] = None, db: Session = Depends(get_db),
                                    current_user: User = Depends(get_current_user)):
-    return serialize_subscription(db, get_workspace_for_user(db, current_user, workspace_id))
+    workspace = get_workspace_for_user(db, current_user, workspace_id)
+    return {
+        **serialize_subscription(db, workspace),
+        "can_write": can_write_workspace(db, current_user, workspace),
+    }
 
 
 @router.get("/features/{feature}")

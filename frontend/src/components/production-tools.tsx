@@ -29,7 +29,7 @@ export function productionConnectionsKey(projectId: number) {
   return ["production-connections", selectedWorkspace(), projectId] as const;
 }
 
-export function ProductionConnections({ projectId }: { projectId: number }) {
+export function ProductionConnections({ projectId, canWrite }: { projectId: number; canWrite: boolean }) {
   const cache = useQueryClient();
   const [selected, setSelected] = useState(""),
     [url, setUrl] = useState(""),
@@ -98,11 +98,13 @@ export function ProductionConnections({ projectId }: { projectId: number }) {
           )}
         </div>
       </div>
-      <p className="text-sm text-muted-foreground">
-        Partagez une version d’un livrable pour obtenir une validation externe.
-        Le lien expire sous 7 jours et peut être révoqué. Créer un nouveau lien
-        désactive le précédent.
-      </p>
+      {canWrite && (
+        <p className="text-sm text-muted-foreground">
+          Partagez une version d’un livrable pour obtenir une validation externe.
+          Le lien expire sous 7 jours et peut être révoqué. Créer un nouveau lien
+          désactive le précédent.
+        </p>
+      )}
       {(error || links.isError || deliverables.isError || reviews.isError) && (
         <p role="alert" className="text-sm text-destructive">
           {error ||
@@ -111,7 +113,9 @@ export function ProductionConnections({ projectId }: { projectId: number }) {
       )}
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
         <div className="min-w-0 flex-1 space-y-2">
-          <Label htmlFor="review-deliverable">Livrable à faire valider</Label>
+          <Label htmlFor="review-deliverable">
+            {canWrite ? "Livrable à faire valider" : "Livrable"}
+          </Label>
           <select
             id="review-deliverable"
             className="h-10 w-full rounded-xl border bg-background px-3 text-sm"
@@ -125,37 +129,39 @@ export function ProductionConnections({ projectId }: { projectId: number }) {
           >
             <option value="">Choisir un livrable</option>
             {deliverables.data?.map((d) => (
-              <option key={d.id} value={d.id} disabled={!d.has_link}>
+              <option key={d.id} value={d.id} disabled={canWrite && !d.has_link}>
                 {d.name}
-                {!d.has_link ? " · ajoutez un lien dans Livrables" : ""}
+                {canWrite && !d.has_link ? " · ajoutez un lien dans Livrables" : ""}
               </option>
             ))}
           </select>
         </div>
-        <Button
-          disabled={!selectedDeliverable?.has_link || busy}
-          onClick={async () => {
-            if (!selectedDeliverable?.has_link) return;
-            setBusy(true);
-            setError("");
-            try {
-              const r = await api.post(
-                `/workbench/deliverables/${selectedDeliverable.id}/reviews`,
-                { expires_in_days: 7 },
-              );
-              setUrl(r.data.url);
-              await refreshReviewState();
-            } catch (e) {
-              setError(clientError(e));
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          Créer un lien de validation
-        </Button>
+        {canWrite && (
+          <Button
+            disabled={!selectedDeliverable?.has_link || busy}
+            onClick={async () => {
+              if (!selectedDeliverable?.has_link) return;
+              setBusy(true);
+              setError("");
+              try {
+                const r = await api.post(
+                  `/workbench/deliverables/${selectedDeliverable.id}/reviews`,
+                  { expires_in_days: 7 },
+                );
+                setUrl(r.data.url);
+                await refreshReviewState();
+              } catch (e) {
+                setError(clientError(e));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Créer un lien de validation
+          </Button>
+        )}
       </div>
-      {url && selectedDeliverable?.has_link && (
+      {canWrite && url && selectedDeliverable?.has_link && (
         <div className="space-y-2 rounded-xl bg-primary/5 p-4">
           <Label htmlFor="review-url">
             Lien confidentiel à transmettre au client
@@ -220,7 +226,7 @@ export function ProductionConnections({ projectId }: { projectId: number }) {
                 <p className="whitespace-pre-wrap">{r.feedback}</p>
               )}
             </div>
-            {r.status === "pending" && (
+            {canWrite && r.status === "pending" && (
               <Button
                 variant="outline"
                 disabled={busy}
