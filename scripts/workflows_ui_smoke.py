@@ -37,6 +37,7 @@ async def main():
             templates = []
             errors = []
             made = []
+            project_deliverables = []
             fail = True
 
             async def api(route):
@@ -116,6 +117,38 @@ async def main():
                             "name": "TEST Production",
                             "url": "/projects/12",
                         }
+                    ]
+                elif path == "/api/v1/agency/projects/12/detail":
+                    data = {
+                        "id": 12,
+                        "name": "TEST Production",
+                        "client_name": "TEST Client",
+                        "status": "active",
+                        "days_until_deadline": None,
+                        "deliverables_total": len(project_deliverables),
+                        "deliverables_approved": 0,
+                        "progress_percent": 0,
+                        "pending_validations": 0,
+                        "tasks_todo": 0,
+                        "tasks_doing": 0,
+                        "tasks_done": 0,
+                    }
+                elif path == "/api/v1/agency/projects/12/overview":
+                    data = {"today_tasks": [], "pending_validations": [], "recent_activity": []}
+                elif path == "/api/v1/agency/projects/12/deliverables":
+                    assert parse_qs(url.query).get("workspace_id") == ["1"]
+                    if route.request.method == "POST":
+                        data = {"id": 21, "status": "draft", **route.request.post_data_json}
+                        project_deliverables.append(data)
+                    else:
+                        data = project_deliverables
+                elif path == "/api/v1/workbench/projects/12/connections":
+                    data = {"event_id": 42, "client_id": None, "client_url": None}
+                elif path == "/api/v1/workbench/projects/12/reviewable-deliverables":
+                    assert parse_qs(url.query).get("workspace_id") == ["1"]
+                    data = [
+                        {"id": item["id"], "name": item["name"], "has_link": bool(item["link"])}
+                        for item in project_deliverables
                     ]
                 elif path.endswith("/integrations/status"):
                     data = {
@@ -219,6 +252,29 @@ async def main():
             assert await page.evaluate(
                 "document.documentElement.scrollWidth <= innerWidth"
             ), f"Overflow at {width}"
+            async with page.expect_response(
+                lambda response: urlparse(response.url).path == "/api/v1/workbench/projects/12/reviewable-deliverables"
+            ):
+                await page.goto(BASE + "/projects/12", wait_until="domcontentloaded")
+            choices = page.get_by_label("Livrable à faire valider", exact=True)
+            await expect(choices.get_by_role("option")).to_have_count(1)
+            await page.get_by_role("button", name="Livrable", exact=True).click()
+            dialog = page.get_by_role("dialog", name="Nouveau livrable")
+            name = "TEST Affiche finale"
+            await dialog.get_by_placeholder("Ex: Vidéo teaser", exact=True).fill(name)
+            await dialog.get_by_placeholder("https://...", exact=True).fill("https://example.com/affiche")
+            await dialog.get_by_role("button", name="Créer", exact=True).click()
+            await expect(dialog).to_be_hidden()
+            await choices.select_option(label=name)
+            await expect(page.get_by_role("button", name="Créer un lien de validation")).to_be_enabled()
+            await page.get_by_role("tab", name="Livrables", exact=True).click()
+            actions = page.get_by_role("button", name=f"Actions pour {name}", exact=True)
+            await expect(actions).to_be_visible()
+            assert await actions.evaluate(
+                "button => button.getBoundingClientRect().right <= innerWidth"
+            )
+            await actions.click(trial=True)
+
             await page.goto(
                 BASE + "/review#token=" + "x" * 43, wait_until="networkidle"
             )
@@ -237,7 +293,7 @@ async def main():
             assert not errors, errors
             await context.close()
             print(
-                f"PASS workflows {width}px: templates, event details, integration honesty, scoped search and external review",
+                f"PASS workflows {width}px: templates, event details, scoped search, deliverable creation and external review",
                 flush=True,
             )
         await browser.close()

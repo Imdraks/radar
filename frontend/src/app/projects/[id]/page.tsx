@@ -74,7 +74,7 @@ import {
   projectDriveApi,
   DriveFolderInfo,
 } from "@/lib/api";
-import { ProductionConnections } from "@/components/production-tools";
+import { ProductionConnections, productionConnectionsKey } from "@/components/production-tools";
 import { toast } from "sonner";
 import { AppLayoutWithOnboarding, ProtectedRoute } from "@/components/layout";
 
@@ -501,6 +501,7 @@ function DeliverablesTab({
   onAddDeliverable: () => void;
 }) {
   const queryClient = useQueryClient();
+  const reviewableDeliverablesKey = [...productionConnectionsKey(projectId), "deliverables"];
 
   const { data: deliverables = [], isLoading } = useQuery({
     queryKey: ["project-deliverables", projectId],
@@ -540,6 +541,7 @@ function DeliverablesTab({
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["project-deliverables", projectId] });
       queryClient.invalidateQueries({ queryKey: ["project-detail", projectId] });
+      queryClient.invalidateQueries({ queryKey: reviewableDeliverablesKey });
       toast.success("Livrable supprimé");
     },
   });
@@ -576,30 +578,37 @@ function DeliverablesTab({
       </div>
 
       <div className="bg-white border border-gray-200 rounded-xl overflow-hidden shadow-sm">
-        <table className="w-full">
-          <thead>
+        <table aria-label="Livrables du projet" role="table" className="block w-full md:table">
+          <thead role="rowgroup" className="max-md:sr-only">
             <tr className="border-b border-gray-200 bg-gray-50">
-              <th className="text-left p-4 text-gray-600 font-medium">Nom</th>
-              <th className="text-left p-4 text-gray-600 font-medium">Type</th>
-              <th className="text-left p-4 text-gray-600 font-medium">Statut</th>
-              <th className="text-left p-4 text-gray-600 font-medium">Due date</th>
-              <th className="text-left p-4 text-gray-600 font-medium">Lien</th>
-              <th className="text-right p-4 text-gray-600 font-medium">Actions</th>
+              <th scope="col" className="text-left p-4 text-gray-600 font-medium">Nom</th>
+              <th scope="col" className="text-left p-4 text-gray-600 font-medium">Type</th>
+              <th scope="col" className="text-left p-4 text-gray-600 font-medium">Statut</th>
+              <th scope="col" className="text-left p-4 text-gray-600 font-medium">Date limite</th>
+              <th scope="col" className="text-left p-4 text-gray-600 font-medium">Lien</th>
+              <th scope="col" className="text-right p-4 text-gray-600 font-medium">Actions</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup" className="block md:table-row-group">
             {deliverables.map((d) => {
               const statusConf = deliverableStatusConfig[d.status as keyof typeof deliverableStatusConfig];
               return (
-                <tr key={d.id} className="border-b border-gray-100 hover:bg-gray-50">
-                  <td className="p-4 text-gray-900 font-medium">{d.name}</td>
-                  <td className="p-4 text-gray-500">{d.type || "-"}</td>
-                  <td className="p-4">
+                <tr key={d.id} role="row" className="grid grid-cols-2 gap-3 border-b border-gray-100 p-4 hover:bg-gray-50 md:table-row md:p-0">
+                  <td role="cell" className="col-span-2 min-w-0 break-words font-medium text-gray-900 md:p-4">
+                    {d.name}
+                  </td>
+                  <td role="cell" className="min-w-0 break-words text-gray-500 md:p-4">
+                    <span aria-hidden="true" className="block text-xs md:hidden">Type</span>
+                    {d.type || "-"}
+                  </td>
+                  <td role="cell" className="min-w-0 md:p-4">
+                    <span aria-hidden="true" className="block text-xs text-gray-500 md:hidden">Statut</span>
                     <Badge className={statusConf?.color || "bg-gray-100 text-gray-500"}>
                       {statusConf?.label || d.status}
                     </Badge>
                   </td>
-                  <td className="p-4 text-gray-500">
+                  <td role="cell" className="text-gray-500 md:p-4">
+                    <span aria-hidden="true" className="block text-xs md:hidden">Date limite</span>
                     {d.due_date
                       ? format(new Date(d.due_date), "dd MMM", { locale: fr })
                       : "-"}
@@ -609,7 +618,8 @@ function DeliverablesTab({
                       </span>
                     )}
                   </td>
-                  <td className="p-4">
+                  <td role="cell" className="md:p-4">
+                    <span aria-hidden="true" className="block text-xs text-gray-500 md:hidden">Lien</span>
                     {d.link || d.drive_file_id ? (
                       <a
                         href={d.link || `https://drive.google.com/file/d/${d.drive_file_id}`}
@@ -624,8 +634,8 @@ function DeliverablesTab({
                       <span className="text-gray-400">-</span>
                     )}
                   </td>
-                  <td className="p-4 text-right">
-                    <div className="flex items-center justify-end gap-2">
+                  <td role="cell" className="col-span-2 md:p-4 md:text-right">
+                    <div className="flex flex-wrap items-center justify-end gap-2">
                       {d.status === "draft" && (
                         <Button
                           size="sm"
@@ -649,7 +659,7 @@ function DeliverablesTab({
                       )}
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="sm">
+                          <Button variant="ghost" size="sm" aria-label={`Actions pour ${d.name}`}>
                             <MoreHorizontal className="h-4 w-4" />
                           </Button>
                         </DropdownMenuTrigger>
@@ -980,6 +990,7 @@ export default function ProjectDetailPage() {
   const params = useParams();
   const projectId = parseInt(params.id as string, 10);
   const queryClient = useQueryClient();
+  const reviewableDeliverablesKey = [...productionConnectionsKey(projectId), "deliverables"];
 
   const [mounted, setMounted] = useState(false);
   const [activeTab, setActiveTab] = useState("overview");
@@ -1064,6 +1075,7 @@ export default function ProjectDetailPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["project-deliverables", projectId] });
       queryClient.invalidateQueries({ queryKey: ["project-detail", projectId] });
+      queryClient.invalidateQueries({ queryKey: reviewableDeliverablesKey });
       setShowAddDeliverable(false);
       setNewDeliverable({ name: "", type: "", due_date: "", link: "" });
       setSelectedFile(null);
