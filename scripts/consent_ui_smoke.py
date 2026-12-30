@@ -27,6 +27,18 @@ async def main():
         await context.route("https://www.googletagmanager.com/**", intercept)
         page = await context.new_page()
         if ANALYTICS_ID:
+            for path in ("/login", "/cookies"):
+                await page.goto(BASE + path, wait_until="networkidle")
+                await expect(page.get_by_role("complementary", name="Choix des cookies")).to_have_count(0)
+                assert await page.evaluate("localStorage.getItem('cookie-consent')") is None
+            assert not requests, "Analytics loaded outside the measured pages before consent"
+            await page.get_by_role("button", name="Préférences cookies", exact=True).click()
+            await expect(page.get_by_role("complementary", name="Choix des cookies")).to_be_visible()
+            await page.get_by_role("button", name="Tout refuser", exact=True).click()
+            assert not requests
+            await page.evaluate("localStorage.removeItem('cookie-consent')")
+            print("PASS consent: no unsolicited prompt outside measured pages; preferences remain available", flush=True)
+
             await page.goto(BASE + "/?consent_test=private-query", wait_until="networkidle")
             await page.get_by_role("button", name="Tout refuser", exact=True).wait_for()
             assert not requests, "Analytics loaded before a choice"
@@ -119,8 +131,23 @@ async def main():
                 viewport={"width": 320, "height": 360}, is_mobile=True, has_touch=True
             )
             await mobile.route("https://www.googletagmanager.com/**", intercept)
+            await mobile.add_init_script("localStorage.setItem('access_token', 'TEST-consent-mandate')")
+            await mobile.route("**/api/v1/auth/me", lambda route: route.fulfill(json={
+                "id": 1, "email": "facturation@example.test", "full_name": "Recette Radar", "role": "admin",
+            }))
+            await mobile.route("**/api/v1/billing/invoices/1/sepa-mandate/prepare*", lambda route: route.fulfill(json={
+                "reference": "SEPA-TEST", "signed_at": None, "debtor_name": "Client de recette", "blocked_reason": None,
+            }))
             request_count = len(requests)
             short_page = await mobile.new_page()
+            await short_page.goto(BASE + "/factures/1/mandat-sepa", wait_until="networkidle")
+            await expect(short_page.get_by_role("heading", name="Coordonnées bancaires")).to_be_visible()
+            await expect(short_page.get_by_role("complementary", name="Choix des cookies")).to_have_count(0)
+            await short_page.get_by_role("textbox", name="IBAN", exact=True).tap()
+            assert not await short_page.evaluate("localStorage.getItem('cookie-consent')")
+            assert len(requests) == request_count
+            print("PASS consent: authenticated mobile mandate remains usable without a cookie choice", flush=True)
+
             await short_page.goto(BASE + "/", wait_until="networkidle")
             heading = short_page.get_by_role("heading", name="Respect de votre vie privée", exact=True)
             await expect(heading).to_be_in_viewport(ratio=1)

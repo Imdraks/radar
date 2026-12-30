@@ -49,10 +49,14 @@ function revokeAnalytics() {
 }
 
 export default function CookieConsent({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  const measuredPage = pathname === "/" || pathname === "/pricing";
   const [consent,setConsent]=useState<ConsentState|null>(null);
-  const [visible,setVisible]=useState(false);
+  const [consentLoaded, setConsentLoaded] = useState(false);
+  const [preferencesOpened, setPreferencesOpened] = useState(false);
   const [details,setDetails]=useState(false);
   const [analytics,setAnalytics]=useState(false);
+  const visible = preferencesOpened || (consentLoaded && measuredPage && !consent);
   const panel = useRef<HTMLElement>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -71,7 +75,7 @@ export default function CookieConsent({ children }: { children: ReactNode }) {
       if (saved?.analytics !== "granted") revokeAnalytics();
       setConsent(saved);
       setAnalytics(saved?.analytics === "granted");
-      setVisible(!saved);
+      setConsentLoaded(true);
     }
 
     function handleStorage(event: StorageEvent) {
@@ -108,7 +112,6 @@ export default function CookieConsent({ children }: { children: ReactNode }) {
       setConsent(null);
       setAnalytics(false);
       setDetails(false);
-      setVisible(true);
     }
 
     checkExpiry();
@@ -126,7 +129,7 @@ export default function CookieConsent({ children }: { children: ReactNode }) {
     }
     opener.current = trigger;
     setAnalytics(consent?.analytics === "granted");
-    setVisible(true);
+    setPreferencesOpened(true);
   }
 
   useEffect(() => {
@@ -152,7 +155,7 @@ export default function CookieConsent({ children }: { children: ReactNode }) {
       // The choice can still be applied on this page.
     }
     setConsent(value);
-    setVisible(false);
+    setPreferencesOpened(false);
     setDetails(false);
   };
 
@@ -161,7 +164,7 @@ export default function CookieConsent({ children }: { children: ReactNode }) {
 
   return <CookiePreferencesContext.Provider value={{ expanded: visible, open: openPreferences }}>
     {children}
-    <ConsentAnalytics consent={consent}/>
+    <ConsentAnalytics consent={consent} pathname={pathname} measuredPage={measuredPage}/>
     <CookiePreferencesButton className={`radar-cookie-preferences fixed bottom-2 right-3 z-50 rounded border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-sm ${visible ? "hidden" : ""}`}>
       Préférences cookies
     </CookiePreferencesButton>
@@ -182,11 +185,13 @@ export default function CookieConsent({ children }: { children: ReactNode }) {
   </CookiePreferencesContext.Provider>;
 }
 
-function ConsentAnalytics({ consent }: { consent: ConsentState | null }) {
-  const pathname = usePathname();
+function ConsentAnalytics({ consent, pathname, measuredPage }: {
+  consent: ConsentState | null;
+  pathname: string;
+  measuredPage: boolean;
+}) {
   const [ready, setReady] = useState(false);
-  const publicPage = pathname === "/" || pathname === "/pricing";
-  const enabled = publicPage && consent?.analytics === "granted" &&
+  const enabled = measuredPage && consent?.analytics === "granted" &&
     consentExpiresAt(consent.chosenAt) > Date.now();
 
   useLayoutEffect(() => setAnalyticsDisabled(!enabled), [enabled]);
