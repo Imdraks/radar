@@ -97,7 +97,6 @@ async def google_workspace_callback(
     import httpx
     
     stored_state = integration_oauth.consume(db, state, 'drive')
-    user_id = stored_state['user_id']
     redirect_path = stored_state['redirect']
     if error or not code:
         return integration_oauth.return_to_settings(
@@ -136,7 +135,7 @@ async def google_workspace_callback(
         
         # Store tokens in cache
         integration_oauth.save_tokens(
-            db, stored_state, f"google_workspace_tokens:{user_id}",
+            db, stored_state,
             {
                 "access_token": tokens.get("access_token"),
                 "refresh_token": tokens.get("refresh_token"),
@@ -183,7 +182,7 @@ async def disconnect_google_workspace(
     current_user: User = Depends(get_current_user),
 ):
     """Disconnect Google Workspace integration"""
-    return integration_oauth.disconnect(f"google_workspace_tokens:{current_user.id}")
+    return integration_oauth.disconnect('drive', current_user.id)
 
 
 # ============================================================================

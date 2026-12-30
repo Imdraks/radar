@@ -5,13 +5,23 @@ import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from fastapi import HTTPException
 from fastapi.responses import RedirectResponse
-from app.core.cache import cache_delete, redis_client
+from redis.exceptions import WatchError
+from app.core.cache import redis_client
 from app.core.config import settings
 from app.core.login_sessions import claims, require_session
 from app.api.deps import resolve_workspace_id
 from app.db.models.user import User
 
 TTL = 600
+TOKEN_PREFIX = {"drive": "google_workspace_tokens", "calendar": "google_calendar_tokens"}
+
+
+def token_key(provider, user_id):
+    return f"{TOKEN_PREFIX[provider]}:{user_id}"
+
+
+def pending_key(key):
+    return f"radar:integration-oauth:pending:{key}"
 
 
 def is_configured():
@@ -34,9 +44,10 @@ def return_to_settings(path, **result):
     return RedirectResponse(url=f"{settings.frontend_url.rstrip('/')}{destination}")
 
 
-def disconnect(key):
+def disconnect(provider, user_id):
+    key = token_key(provider, user_id)
     try:
-        cache_delete(key, strict=True)
+        redis_client.delete(f"cache:{key}", pending_key(key))
     except Exception:
         raise HTTPException(503, 'La connexion Google n’a pas pu être retirée de Radar.') from None
     return {"success": True}
@@ -51,8 +62,11 @@ def issue(db, user, workspace, request, provider, redirect=None):
                'mfa_ver': user.mfa_version or 0, 'provider': provider,
                'created_at': time.time(), 'redirect': safe_redirect(redirect)}
     try:
-        if not redis_client.setex('radar:integration-oauth:' + state, TTL, json.dumps(payload)):
-            raise RuntimeError('State not persisted')
+        with redis_client.pipeline() as transaction:
+            transaction.setex('radar:integration-oauth:' + state, TTL, json.dumps(payload))
+            transaction.setex(pending_key(token_key(provider, user.id)), TTL, state)
+            if not all(transaction.execute()):
+                raise RuntimeError('State not persisted')
     except Exception:
         raise HTTPException(503, 'La connexion Google est temporairement indisponible.') from None
     return state
@@ -82,14 +96,34 @@ def consume(db, state, provider):
     except (ValueError, KeyError, TypeError):
         raise HTTPException(400, 'Autorisation Google invalide ou expirée.') from None
     validate_context(db, payload)
+    try:
+        pending = redis_client.get(pending_key(token_key(provider, payload['user_id'])))
+    except Exception:
+        raise HTTPException(503, 'La connexion Google est temporairement indisponible.') from None
+    if pending != state:
+        raise HTTPException(400, 'Autorisation Google invalide ou expirée.')
+    payload['state'] = state
     return payload
 
 
-def save_tokens(db, payload, key, tokens):
+def save_tokens(db, payload, tokens):
     from app.core.credential_cache import encode
     validate_context(db, payload)  # Recheck after the external round trip too.
+    key = token_key(payload['provider'], payload['user_id'])
+    pending = pending_key(key)
     try:
-        if not redis_client.setex('cache:' + key, 86400 * 30, encode(key, tokens)):
-            raise RuntimeError('Tokens not persisted')
+        with redis_client.pipeline() as transaction:
+            transaction.watch(pending)
+            if transaction.get(pending) != payload['state']:
+                raise HTTPException(409, 'Cette demande de connexion Google n’est plus active.')
+            transaction.multi()
+            transaction.setex('cache:' + key, 86400 * 30, encode(key, tokens))
+            transaction.delete(pending)
+            if not transaction.execute()[0]:
+                raise RuntimeError('Tokens not persisted')
+    except WatchError:
+        raise HTTPException(409, 'Cette demande de connexion Google n’est plus active.') from None
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(503, 'Les autorisations Google n’ont pas pu être enregistrées.') from None

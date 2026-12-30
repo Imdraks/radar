@@ -18,7 +18,7 @@ class StateStore:
     def setex(self, key, ttl, value): self.values[key] = value; return True
     def getdel(self, key): return self.values.pop(key, None)
     def get(self, key): return self.values.get(key)
-    def delete(self, key): return int(self.values.pop(key, None) is not None)
+    def delete(self, *keys): return sum(self.values.pop(key, None) is not None for key in keys)
 
     @contextmanager
     def pipeline(self):
@@ -27,8 +27,9 @@ class StateStore:
             watch=lambda key: None,
             get=self.get,
             multi=lambda: None,
-            setex=lambda *args: queued.append(args),
-            execute=lambda: [self.setex(*args) for args in queued],
+            setex=lambda *args: queued.append((self.setex, args)),
+            delete=lambda *args: queued.append((self.delete, args)),
+            execute=lambda: [operation(*args) for operation, args in queued],
         )
 
 
@@ -239,6 +240,49 @@ def test_observer_can_remove_only_their_own_google_authorization(
     assert client.delete(path, headers=authorization).status_code == 503
 
 
+@pytest.mark.parametrize('provider', ['drive', 'calendar'])
+def test_disconnect_cancels_pending_continuations_only_for_its_provider(client, headers, google, provider):
+    init, callback = paths(provider)
+    other_provider = 'calendar' if provider == 'drive' else 'drive'
+    other_init, other_callback = paths(other_provider)
+    authorization = headers()
+    state = client.get(init, headers=authorization).json()['state']
+    other_state = client.get(other_init, headers=authorization).json()['state']
+    assert client.delete(callback.replace('/callback', '/disconnect'), headers=authorization).status_code == 200
+
+    assert client.get(callback, params={'code': 'fixture', 'state': state}).status_code == 400
+    google[1].post.assert_not_awaited()
+    result = client.get(other_callback, params={'code': 'fixture', 'state': other_state}, follow_redirects=False)
+    assert result.status_code == 307 and 'connected=true' in result.headers['location']
+
+    new_state = client.get(init, headers=authorization).json()['state']
+    result = client.get(callback, params={'code': 'fixture', 'state': new_state}, follow_redirects=False)
+    assert result.status_code == 307 and 'connected=true' in result.headers['location']
+
+
+@pytest.mark.parametrize('provider', ['drive', 'calendar'])
+def test_disconnect_while_google_is_responding_does_not_restore_authorization(
+    client, headers, actors, google, provider
+):
+    from app.core import integration_oauth
+
+    init, callback = paths(provider)
+    authorization = headers()
+    user_id = actors[0][0].id
+    state = client.get(init, headers=authorization).json()['state']
+    token_response = google[1].post.return_value
+
+    async def finish_exchange_after_disconnect(*args, **kwargs):
+        integration_oauth.disconnect(provider, user_id)
+        return token_response
+
+    google[1].post.side_effect = finish_exchange_after_disconnect
+    result = client.get(callback, params={'code': 'fixture', 'state': state}, follow_redirects=False)
+    assert result.status_code == 307
+    assert 'connection_failed' in result.headers['location']
+    assert 'cache:' + integration_oauth.token_key(provider, user_id) not in google[0].values
+
+
 def test_google_operations_keep_drive_and_calendar_authorizations_separate(monkeypatch):
     from app.core.cache import cache_get, cache_set
     from app.services.google_workspace import GoogleWorkspaceService, TokenExpiredError
@@ -368,4 +412,5 @@ def test_missing_access_token_never_creates_a_google_authorization(client, heade
     assert result.status_code == 307
     assert 'connection_failed' in result.headers['location']
     assert not google[1].get.called
-    assert not google[0].values
+    assert not any(key.startswith('cache:') for key in google[0].values)
+    assert client.get(callback, params={'code': 'fixture', 'state': started.json()['state']}).status_code == 400
