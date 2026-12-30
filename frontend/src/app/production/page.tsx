@@ -549,7 +549,7 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
                   </select>
                 </div>
               ) : (
-                <ProjectPicker workspaceId={workspaceId} value={projectSelection} onChange={setProjectSelection} disabled={isCreating} />
+                <ProjectPicker id="deliverable-project" workspaceId={workspaceId} value={projectSelection} onChange={setProjectSelection} disabled={isCreating} />
               )}
               
               <div className="grid grid-cols-2 gap-4">

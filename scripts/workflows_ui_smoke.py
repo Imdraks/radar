@@ -41,6 +41,7 @@ async def main():
             project_writes = []
             production_writes = []
             inbox_writes = []
+            calendar_events = []
             fail = True
             can_write = True
             crm_client = {
@@ -211,6 +212,13 @@ async def main():
                         data = {"id": 24}
                     else:
                         data = {"items": [], "inbox_count": 0, "triaged_count": 0, "done_count": 0}
+                elif path == "/api/v1/agency/calendar":
+                    assert parse_qs(url.query).get("workspace_id") == ["1"]
+                    if route.request.method == "POST":
+                        data = {"id": 25, "project_name": "TEST Projet historique", **route.request.post_data_json}
+                        calendar_events.append(data)
+                    else:
+                        data = calendar_events
                 elif path == "/api/v1/agency/production":
                     selected_project = parse_qs(url.query).get("project_id")
                     production_items = list(project_deliverables)
@@ -415,7 +423,28 @@ async def main():
             assert [request["text"] for request in inbox_writes] == ['Préparer #"TEST Projet historique" ']
             assert len(project_writes) == 1
 
+            await page.goto(BASE + "/agency-calendar", wait_until="domcontentloaded")
+            add_event = page.get_by_role("button", name="Nouvel événement", exact=True)
+            await add_event.click()
+            event_form = page.get_by_role("dialog", name="Nouvel événement")
+            await event_form.get_by_label("Titre *", exact=True).fill("TEST Réunion agenda")
+            calendar_search = event_form.get_by_role("searchbox", name="Rechercher un projet", exact=True)
+            await calendar_search.fill("Projet historique")
+            agenda_project = event_form.get_by_label("Projet (facultatif)", exact=True)
+            await expect(agenda_project.get_by_role("option", name="TEST Projet historique", exact=False)).to_have_count(1)
+            await agenda_project.select_option("119")
+            await event_form.get_by_role("button", name="Créer l'événement", exact=True).click()
+            await expect(event_form).to_be_hidden()
+            await expect(add_event).to_be_focused()
+            await expect(page.get_by_role("heading", name="TEST Réunion agenda", exact=True)).to_be_visible()
+            assert [event["project_id"] for event in calendar_events] == [119]
+
             can_write = False
+            await page.goto(BASE + "/agency-calendar", wait_until="domcontentloaded")
+            await expect(page.get_by_role("heading", name="TEST Réunion agenda", exact=True)).to_be_visible()
+            await expect(add_event).to_have_count(0)
+            await expect(page.get_by_role("button", name="Ajouter un événement", exact=True)).to_have_count(0)
+            await expect(page.get_by_role("button", name="Supprimer TEST Réunion agenda", exact=True)).to_have_count(0)
             await page.goto(BASE + "/projects/12", wait_until="domcontentloaded")
             await expect(page.get_by_text("Lecture seule", exact=True)).to_be_visible()
             await expect(page.get_by_role("button", name="Livrable", exact=True)).to_have_count(0)
@@ -484,7 +513,7 @@ async def main():
             assert not errors, errors
             await context.close()
             print(
-                f"PASS workflows {width}px: templates, event details, scoped search, deliverables, CRM contacts and external review",
+                f"PASS workflows {width}px: templates, event details, scoped search, deliverables, calendar, CRM contacts and external review",
                 flush=True,
             )
         await browser.close()
