@@ -2,9 +2,10 @@
 Public contact form endpoint (no auth required)
 """
 
-from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel, EmailStr, Field, ConfigDict
+from fastapi import APIRouter, HTTPException, Depends, Header
+from pydantic import BaseModel, EmailStr, Field, ConfigDict, UUID4
 from typing import Literal
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 from app.db import get_db
 from app.db.models.contact_inquiry import ContactInquiry
@@ -31,17 +32,26 @@ class ContactRequest(BaseModel):
 
 
 @router.post("")
-async def submit_contact(data: ContactRequest, db: Session = Depends(get_db)):
+async def submit_contact(
+    data: ContactRequest,
+    db: Session = Depends(get_db),
+    submission_key: UUID4 | None = Header(None, alias="Idempotency-Key"),
+):
     """Acknowledge only a committed request; submission sends no email."""
-    request_id = uuid4()
-    row = ContactInquiry(
-        id=request_id,
-        **data.model_dump(),
-        status="new",
-        acknowledgement_status="not_requested"
+    request_id = submission_key or uuid4()
+    fields = data.model_dump()
+    create = (
+        insert(ContactInquiry)
+        .values(id=request_id, **fields, status="new", acknowledgement_status="not_requested")
+        .on_conflict_do_nothing(index_elements=[ContactInquiry.id])
+        .returning(ContactInquiry.id)
     )
     try:
-        db.add(row)
+        recorded = db.execute(create).scalar_one_or_none()
+        if recorded is None:
+            recorded = db.query(ContactInquiry.id).filter_by(
+                id=request_id, **fields
+            ).scalar()
         db.commit()
     except Exception:
         db.rollback()
@@ -50,8 +60,10 @@ async def submit_contact(data: ContactRequest, db: Session = Depends(get_db)):
         raise HTTPException(
             503, detail={"code": "CONTACT_UNAVAILABLE", "reference": reference}
         ) from None
+    if recorded is None:
+        raise HTTPException(409, "Cette référence correspond à une autre demande.")
     return {
         "status": "ok",
-        "reference": str(request_id),
+        "reference": str(recorded),
         "message": "Votre demande est enregistrée dans Radar.",
     }

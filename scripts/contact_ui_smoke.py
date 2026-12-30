@@ -23,10 +23,14 @@ async def main():
                                                 locale='fr-FR', reduced_motion='reduce' if width == 390 else 'no-preference')
             await context.add_init_script('''localStorage.setItem('cookie-consent', JSON.stringify({
               version:'2026-11-13',chosenAt:new Date().toISOString(),analytics:'denied'}));''')
+            await context.add_cookies([{"name": "radar_fixture", "value": "test", "url": BASE}])
             posts = []
+            submission_keys = []
             async def api(route):
                 if urlparse(route.request.url).path == '/api/v1/contact':
                     posts.append(route.request.post_data_json)
+                    submission_keys.append(route.request.headers.get('idempotency-key'))
+                    assert 'cookie' not in await route.request.all_headers()
                     await asyncio.sleep(.25)
                     assert urlparse(route.request.url).query == ''
                     status, data = (503, {'detail': {'code':'CONTACT_UNAVAILABLE','reference':'abcdef123456','message':'SECRET-PROVIDER-DETAIL'}}) if len(posts) == 1 else (200, {}) if len(posts) == 2 else (200, {'status': 'ok'})
@@ -115,11 +119,17 @@ async def main():
             await expect(page.locator('main').get_by_role('alert')).to_be_visible()
             await expect(send).to_be_enabled()
             assert len(posts) == 2
+            assert posts[0] == posts[1]
+            assert submission_keys[0] and submission_keys[0] == submission_keys[1]
             assert await page.get_by_text('Demande enregistrée.', exact=False).count() == 0
+            await page.get_by_role('button', name='Modifier : Nom', exact=True).click()
+            await name.fill('TEST Camille Corrigée')
+            await page.get_by_role('button', name='Valider la modification', exact=True).click()
             await send.click()
             await page.get_by_role('heading', name='Demande enregistrée.', exact=False).wait_for()
             assert len(posts) == 3
-            assert posts[-1] == {'name': 'TEST Camille Modifiée', 'email': 'contact@example.com',
+            assert submission_keys[-1] and submission_keys[-1] != submission_keys[0]
+            assert posts[-1] == {'name': 'TEST Camille Corrigée', 'email': 'contact@example.com',
                 'company': 'TEST Atelier', 'phone': '+33 6 00 00 00 00', 'plan': 'premium',
                 'message': 'TEST — Un projet de production pour notre agence.\nAvec plusieurs lignes.',
                 'privacy_notice_version': '2026-11-13'}
