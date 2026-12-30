@@ -73,7 +73,7 @@ interface Invoice {
   title: string;
   description?: string;
   legal_details?: InvoiceLegalDetails | null;
-  updated_at?: string;
+  updated_at: string;
   credited_at?: string|null;
   status: 'DRAFT' | 'SENT' | 'PAID' | 'PARTIAL' | 'OVERDUE' | 'CANCELLED';
   issue_date: string;
@@ -183,6 +183,23 @@ export default function InvoiceDetailPage() {
     method: 'BANK_TRANSFER',
   });
 
+  const applyInvoice = (data: Invoice) => {
+    setInvoice(data);
+    setEditForm({
+      title: data.title ?? '',
+      description: data.description ?? '',
+      client_id: data.client_id ? String(data.client_id) : '',
+      due_date: data.due_date ?? '',
+      tax_rate: String(data.tax_rate ?? 20),
+      discount_percent: String(data.discount_percent ?? 0),
+      terms: data.terms ?? '',
+      notes: data.notes ?? '',
+    });
+    const items = [...data.items].sort((a, b) => a.position - b.position || a.id - b.id);
+    setLocalItems(items);
+    setOriginalItems(items);
+  };
+
   const fetchInvoice = async () => {
     try {
       const token = localStorage.getItem('access_token');
@@ -190,21 +207,7 @@ export default function InvoiceDetailPage() {
         headers: { 'Authorization': `Bearer ${token}` },
       });
       if (res.ok) {
-        const data = await res.json();
-        setInvoice(data);
-        setEditForm({
-          title: data.title || '',
-          description: data.description || '',
-          client_id: data.client_id ? String(data.client_id) : '',
-          due_date: data.due_date || '',
-          tax_rate: String(data.tax_rate || 20),
-          discount_percent: String(data.discount_percent || 0),
-          terms: data.terms || '',
-          notes: data.notes || '',
-        });
-        // Initialiser les items locaux
-        setLocalItems(data.items || []);
-        setOriginalItems(data.items || []);
+        applyInvoice(await res.json());
       } else {
         toast.error('Facture non trouvée');
         router.push('/factures');
@@ -237,109 +240,61 @@ export default function InvoiceDetailPage() {
   }, [invoiceId]);
 
   const saveInvoice = async () => {
+    if (!invoice || saving) return;
     setSaving(true);
     try {
       const token = localStorage.getItem('access_token');
-      
-      // 1. Sauvegarder les infos de la facture
-      const res = await workspaceFetch(`/api/v1/billing/invoices/${invoiceId}`, {
+      const res = await workspaceFetch('/api/v1/billing/invoices/' + invoiceId, {
         method: 'PATCH',
         headers: {
-          'Authorization': `Bearer ${token}`,
+          Authorization: 'Bearer ' + token,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
           title: editForm.title,
           description: editForm.description || null,
-          client_id: editForm.client_id ? parseInt(editForm.client_id) : null,
+          client_id: editForm.client_id ? Number(editForm.client_id) : null,
           due_date: editForm.due_date || null,
-          tax_rate: parseFloat(editForm.tax_rate),
-          discount_percent: parseFloat(editForm.discount_percent),
+          tax_rate: editForm.tax_rate,
+          discount_percent: editForm.discount_percent,
           terms: editForm.terms || null,
           notes: editForm.notes || null,
+          expected_updated_at: invoice.updated_at,
+          items: localItems.map(item => ({
+            id: item.id > 0 ? item.id : undefined,
+            description: item.description,
+            quantity: item.quantity,
+            unit: item.unit,
+            unit_price: item.unit_price,
+          })),
         }),
       });
-      
+
       if (!res.ok) {
-        const error = await res.json();
-        toast.error(error.detail || 'Erreur');
-        setSaving(false);
+        const error = await res.json().catch(() => null);
+        toast.error(typeof error?.detail === 'string' ? error.detail : 'Vérifiez les informations et les lignes du document.');
         return;
       }
-      
-      // 2. Synchroniser les items
-      // Items à supprimer (dans originalItems mais pas dans localItems)
-      const itemsToDelete = originalItems.filter(
-        orig => !localItems.find(local => local.id === orig.id)
-      );
-      
-      // Items à ajouter (ID négatif = nouveau)
-      const itemsToAdd = localItems.filter(item => item.id < 0);
-      
-      // Items à modifier (ID positif et différent de l'original)
-      const itemsToUpdate = localItems.filter(item => {
-        if (item.id < 0) return false;
-        const orig = originalItems.find(o => o.id === item.id);
-        if (!orig) return false;
-        return (
-          orig.description !== item.description ||
-          orig.quantity !== item.quantity ||
-          orig.unit !== item.unit ||
-          orig.unit_price !== item.unit_price
-        );
-      });
-      
-      // Supprimer les items
-      for (const item of itemsToDelete) {
-        await workspaceFetch(`/api/v1/billing/invoices/${invoiceId}/items/${item.id}`, {
-          method: 'DELETE',
-          headers: { 'Authorization': `Bearer ${token}` },
-        });
+
+      applyInvoice(await res.json());
+      if (pdfUrl) {
+        window.URL.revokeObjectURL(pdfUrl);
+        setPdfUrl(null);
       }
-      
-      // Ajouter les nouveaux items
-      for (const item of itemsToAdd) {
-        await workspaceFetch(`/api/v1/billing/invoices/${invoiceId}/items`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            description: item.description,
-            quantity: item.quantity,
-            unit: item.unit,
-            unit_price: item.unit_price,
-            position: item.position,
-          }),
-        });
-      }
-      
-      // Modifier les items existants
-      for (const item of itemsToUpdate) {
-        await workspaceFetch(`/api/v1/billing/invoices/${invoiceId}/items/${item.id}`, {
-          method: 'PATCH',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            description: item.description,
-            quantity: item.quantity,
-            unit: item.unit,
-            unit_price: item.unit_price,
-          }),
-        });
-      }
-      
-      toast.success('Facture mise à jour');
+      setDriveLink(null);
       setEditing(false);
-      fetchInvoice();
-    } catch (err) {
+      toast.success('Facture mise à jour');
+    } catch {
       toast.error('Erreur de connexion');
     } finally {
       setSaving(false);
     }
+  };
+
+  const discardEdits = () => {
+    setEditForm(originalForm);
+    setLocalItems(originalItems);
+    setEditing(false);
   };
 
   const addItem = () => {
@@ -593,34 +548,34 @@ export default function InvoiceDetailPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" onClick={generatePdf} disabled={generatingPdf}>
+          <Button variant="outline" onClick={generatePdf} disabled={editing || generatingPdf}>
             {generatingPdf ? <RadarSpinner className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
             {generatingPdf ? 'Génération...' : 'PDF'}
           </Button>
           {pdfUrl && (
             <>
-              <Button variant="outline" onClick={viewPdf}>
+              <Button variant="outline" disabled={editing} onClick={viewPdf}>
                 <Eye className="h-4 w-4 mr-2" />
                 Voir PDF
               </Button>
-              <Button variant="outline" onClick={downloadPdf}>
+              <Button variant="outline" disabled={editing} onClick={downloadPdf}>
                 <Download className="h-4 w-4 mr-2" />
                 Télécharger
               </Button>
-              <Button variant="outline" onClick={saveToDrive} disabled={savingToDrive}>
+              <Button variant="outline" onClick={saveToDrive} disabled={editing || savingToDrive}>
                 <Cloud className="h-4 w-4 mr-2" />
                 {savingToDrive ? 'Sauvegarde...' : 'Sauver sur Drive'}
               </Button>
             </>
           )}
           {driveLink && (
-            <Button variant="outline" onClick={openDriveLink}>
+            <Button variant="outline" disabled={editing} onClick={openDriveLink}>
               <ExternalLink className="h-4 w-4 mr-2" />
               Voir sur Drive
             </Button>
           )}
           {invoice.status === 'DRAFT' && (
-            <Button variant="outline" onClick={() => updateStatus('SENT')}>
+            <Button variant="outline" disabled={editing} onClick={() => updateStatus('SENT')}>
               <Send className="h-4 w-4 mr-2" />
               Marquer envoyée
             </Button>
@@ -638,13 +593,14 @@ export default function InvoiceDetailPage() {
             </Button>
           )}
           {isEditable && (
-            <Button variant="outline" onClick={() => {
-              if (!editing) {
-                // Sauvegarder l'état original quand on entre en mode édition
-                setOriginalForm({ ...editForm });
-                setOriginalItems([...localItems]);
+            <Button variant="outline" disabled={saving} onClick={() => {
+              if (editing) {
+                discardEdits();
+                return;
               }
-              setEditing(!editing);
+              setOriginalForm({ ...editForm });
+              setOriginalItems([...localItems]);
+              setEditing(true);
             }}>
               <Edit2 className="h-4 w-4 mr-2" />
               {editing ? 'Quitter' : 'Modifier'}
@@ -653,7 +609,17 @@ export default function InvoiceDetailPage() {
         </div>
       </div>
 
-      {invoice.status==='DRAFT' && <InvoiceLegalFields key={invoice.id+":"+(invoice.updated_at||"")} invoiceId={invoice.id} details={invoice.legal_details} dueDate={invoice.due_date} onSaved={fetchInvoice}/>}
+      {invoice.status === 'DRAFT' && (
+        <fieldset disabled={editing} className="min-w-0">
+          <InvoiceLegalFields
+            key={invoice.id + ':' + invoice.updated_at}
+            invoiceId={invoice.id}
+            details={invoice.legal_details}
+            dueDate={invoice.due_date}
+            onSaved={fetchInvoice}
+          />
+        </fieldset>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <InvoiceCorrections invoiceId={invoice.id} status={invoice.status} credited={!!invoice.credited_at} onChanged={fetchInvoice}/>
       {/* Main Content */}
@@ -823,6 +789,7 @@ export default function InvoiceDetailPage() {
                               <Button 
                                 variant="ghost" 
                                 size="icon"
+                                aria-label="Modifier la ligne"
                                 onClick={() => openEditItemDialog(item)}
                                 className="text-blue-600 hover:text-blue-700"
                               >
@@ -831,6 +798,7 @@ export default function InvoiceDetailPage() {
                               <Button 
                                 variant="ghost" 
                                 size="icon"
+                                aria-label="Supprimer la ligne"
                                 onClick={() => deleteItem(item.id)}
                                 className="text-red-600 hover:text-red-700"
                               >
@@ -1279,10 +1247,8 @@ export default function InvoiceDetailPage() {
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[9999]" style={{ position: 'fixed' }}>
           <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl px-5 py-3 flex items-center gap-3" style={{ border: '2px solid #E5E7EB' }}>
             <button
-              onClick={() => {
-                setEditForm({ ...originalForm });
-                setLocalItems([...originalItems]);
-              }}
+              onClick={discardEdits}
+              disabled={saving}
               className="flex items-center gap-2 px-5 py-2.5 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors font-medium"
             >
               <X className="h-4 w-4" />
