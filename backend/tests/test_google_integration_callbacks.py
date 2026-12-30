@@ -2,6 +2,8 @@
 import json
 import asyncio
 import time
+from contextlib import contextmanager
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import AsyncMock
 import httpx
@@ -17,6 +19,17 @@ class StateStore:
     def getdel(self, key): return self.values.pop(key, None)
     def get(self, key): return self.values.get(key)
     def delete(self, key): return int(self.values.pop(key, None) is not None)
+
+    @contextmanager
+    def pipeline(self):
+        queued = []
+        yield SimpleNamespace(
+            watch=lambda key: None,
+            get=self.get,
+            multi=lambda: None,
+            setex=lambda *args: queued.append(args),
+            execute=lambda: [self.setex(*args) for args in queued],
+        )
 
 
 @pytest.fixture
@@ -227,11 +240,10 @@ def test_observer_can_remove_only_their_own_google_authorization(
 
 
 def test_google_operations_keep_drive_and_calendar_authorizations_separate(monkeypatch):
-    from fakeredis import FakeRedis
     from app.core.cache import cache_get, cache_set
     from app.services.google_workspace import GoogleWorkspaceService, TokenExpiredError
 
-    cache = FakeRedis(decode_responses=True)
+    cache = StateStore()
     monkeypatch.setattr('app.core.cache.redis_client', cache)
     for token_prefix, token in (
         ('google_workspace_tokens', 'test-drive-access'),
@@ -257,7 +269,7 @@ def test_google_operations_keep_drive_and_calendar_authorizations_separate(monke
     monkeypatch.setattr(service, '_refresh_token', disconnected_during_refresh)
     with pytest.raises(TokenExpiredError):
         asyncio.run(service.get_access_token(calendar=True))
-    assert not cache.exists(f'cache:{calendar_key}')
+    assert cache.get(f'cache:{calendar_key}') is None
 
     cache_set(calendar_key, old_token)
 

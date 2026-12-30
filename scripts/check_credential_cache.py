@@ -28,6 +28,24 @@ def check_shared_auth_budget(client):
         client.delete(key)
 
 
+def check_google_authorization_replacement():
+    key = "google_calendar_tokens:" + uuid.uuid4().hex
+    previous = {"access_token": "fixture-before-renewal"}
+    renewed = {"access_token": "fixture-after-renewal"}
+    try:
+        cache.cache_set(key, previous, ttl=120)
+        assert cache.cache_replace(key, previous, renewed, ttl=120)
+        assert cache.cache_get(key, strict=True) == renewed
+        assert not cache.cache_replace(key, previous, previous, ttl=120)
+        assert cache.cache_get(key, strict=True) == renewed
+        cache.cache_delete(key, strict=True)
+        assert not cache.cache_replace(key, renewed, previous, ttl=120)
+        assert cache.cache_get(key, strict=True) is None
+        print("PASS actual Redis Google authorization: refresh, stale replacement rejected, removed grant stays removed")
+    finally:
+        cache.cache_delete(key, strict=True)
+
+
 def main():
     url = os.environ.get("RADAR_TEST_REDIS_URL", "")
     if os.environ.get("TESTING") != "true" or urlsplit(url).hostname not in {
@@ -38,6 +56,7 @@ def main():
     client = redis.from_url(url, decode_responses=True)
     cache.redis_client = client
     check_shared_auth_budget(client)
+    check_google_authorization_replacement()
     key = "cache:google_workspace_tokens:" + uuid.uuid4().hex
     try:
         client.setex(key, 120, '{"access_token":"PRIVATE-TEST-TOKEN"}')
