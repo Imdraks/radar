@@ -28,6 +28,14 @@ async def check_billing_editor(page, width):
     await page.set_viewport_size({"width": width, "height": 722})
     for path, table_name in (("devis", "Lignes du devis"), ("factures", "Lignes de la facture")):
         await page.goto(f"{BASE}/{path}/31", wait_until="domcontentloaded")
+        if path == "devis":
+            sign = page.get_by_role("link", name="Faire signer", exact=True)
+            await expect(sign).to_be_visible()
+            assert await sign.evaluate("link => link.nextElementSibling?.textContent.trim()") == "Marquer envoyé"
+            if width >= 640:
+                sign_box = await sign.bounding_box()
+                sent_box = await page.get_by_role("button", name="Marquer envoyé", exact=True).bounding_box()
+                assert sign_box["x"] + sign_box["width"] <= sent_box["x"]
         await page.get_by_role("button", name="Modifier", exact=True).click()
         table = page.get_by_role("table", name=table_name)
         line = table.get_by_role("row").filter(has_text=LONG_BILLING_LINE)
@@ -63,7 +71,7 @@ async def check_billing_editor(page, width):
         await page.reload(wait_until="domcontentloaded")
         await expect(edited).to_be_visible()
         if width == 390 and path == "devis":
-            await page.get_by_role("link", name="Faire signer au client").click()
+            await page.get_by_role("link", name="Faire signer", exact=True).click()
             await page.wait_for_url("**/devis/31/signature")
             await expect(page.get_by_role("dialog")).to_have_count(0)
             signing = page.get_by_role("main")

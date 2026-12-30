@@ -3,7 +3,7 @@ import {
   BillingDocumentLines, BillingSaveActions, BillingTotals, billingDocumentIsDirty, billingDraftTotals,
   formatBillingAmount as formatCurrency, type BillingLine,
 } from '@/components/billing/BillingDocumentLines';
-import { OnsiteSignature } from '@/components/billing/OnsiteSignature';
+import { OnsiteSignature, OnsiteSignatureAction } from '@/components/billing/OnsiteSignature';
 import { workspaceFetch } from "@/lib/workspace-fetch";
 
 import { useState, useEffect } from 'react';
@@ -434,7 +434,7 @@ export default function QuoteDetailPage() {
     if (pdfUrl) {
       const a = document.createElement('a');
       a.href = pdfUrl;
-      a.download = `${quote?.reference || 'devis'}.pdf`;
+      a.download = `${quote?.reference || 'devis'}${quote?.onsite_signed_at ? '-signe' : ''}.pdf`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -520,6 +520,9 @@ export default function QuoteDetailPage() {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {quote.onsite_signature_enabled && !quote.onsite_signed_at && (isEditable || quote.status === 'ACCEPTED') && (
+                <OnsiteSignatureAction kind="quotes" id={quote.id} disabled={editing} />
+              )}
               {quote.status === 'DRAFT' && (
                 <Button variant="outline" disabled={editing} onClick={() => updateStatus('SENT')}>
                   <Send className="h-4 w-4 mr-2" />
@@ -541,7 +544,7 @@ export default function QuoteDetailPage() {
               {!pdfUrl ? (
                 <Button variant="outline" onClick={generatePdf} disabled={editing || generatingPdf}>
                   <FileText className="h-4 w-4 mr-2" />
-                  {generatingPdf ? 'Génération...' : 'Générer PDF'}
+                  {generatingPdf ? 'Chargement…' : quote.onsite_signed_at ? 'PDF signé' : 'Générer PDF'}
                 </Button>
               ) : (
                 <>
@@ -555,7 +558,7 @@ export default function QuoteDetailPage() {
                   </Button>
                   <Button variant="outline" onClick={saveToDrive} disabled={editing || savingToDrive}>
                     <Cloud className="h-4 w-4 mr-2" />
-                    {savingToDrive ? 'Sauvegarde...' : 'Sauver sur Drive'}
+                    {savingToDrive ? 'Sauvegarde…' : quote.onsite_signed_at ? 'Sauver le PDF signé sur Drive' : 'Sauver sur Drive'}
                   </Button>
                 </>
               )}

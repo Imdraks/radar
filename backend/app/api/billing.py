@@ -8,12 +8,14 @@ from typing import Optional, List
 import uuid
 import logging
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response
 from io import BytesIO
 from xml.sax.saxutils import escape
 
 logger = logging.getLogger(__name__)
+from redis.exceptions import RedisError
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, and_, or_
 from pydantic import BaseModel, Field
@@ -22,7 +24,7 @@ from app.api.deps import get_db, get_current_user, get_current_workspace_id
 from app.db.models.user import User
 from app.db.models.workspace import Workspace, WorkspaceMember
 from app.db.models.billing import (
-    BillingClient, Quote, QuoteItem, Invoice, InvoiceItem,
+    BillingClient, BillingSignature, Quote, QuoteItem, Invoice, InvoiceItem,
     QuoteStatus, InvoiceStatus, PaymentMethod
 )
 from app.db.models.agency import Client as CRMClient
@@ -34,9 +36,18 @@ from app.schemas.billing import (
     QuoteItemCreate, QuoteItemEdit, InvoiceItemCreate, InvoiceItemEdit
 )
 from app.core.encryption import encrypt_iban, decrypt_iban, mask_iban
+from app.core.cache import cache_get
+from app.db.models.drive_folder_map import DriveFolderMap, DriveFolderType
 
 from app.services.invoice_lifecycle import (
     locked_invoice, require_draft, transition, set_payment, frozen_parties, invoice_legal_text, audit as audit_invoice,
+)
+from app.services.google_workspace import (
+    FileNotFoundError as DriveFileNotFound,
+    GoogleAPIError,
+    GoogleWorkspaceService,
+    TokenExpiredError,
+    get_google_workspace_service,
 )
 
 router = APIRouter()
@@ -162,6 +173,116 @@ def require_signature_client(db: Session, workspace_id: int, client_id: int | No
         id=client_id, workspace_id=workspace_id
     ).first() is None:
         raise HTTPException(422, "Choisissez un client de cet espace pour faire signer le document.")
+
+
+def signed_billing_pdf(
+    db: Session, workspace_id: int, document_id: int, *, kind: str
+) -> bytes | None:
+    column = BillingSignature.quote_id if kind == "quotes" else BillingSignature.invoice_id
+    return db.query(BillingSignature.signed_pdf).filter(
+        BillingSignature.workspace_id == workspace_id, column == document_id
+    ).scalar()
+
+
+def billing_pdf(db: Session, document: Quote | Invoice) -> tuple[bytes, str]:
+    is_quote = isinstance(document, Quote)
+    if document.onsite_signed_at:
+        pdf = signed_billing_pdf(
+            db, document.workspace_id, document.id, kind="quotes" if is_quote else "invoices"
+        )
+        if pdf is None:
+            raise HTTPException(409, "L’exemplaire signé est indisponible.")
+        return pdf, f"{document.reference}-signe.pdf"
+    workspace = db.get(Workspace, document.workspace_id)
+    render = render_quote_pdf if is_quote else render_invoice_pdf
+    return render(document, workspace), f"{document.reference}.pdf"
+
+
+def download_billing_pdf(db: Session, document: Quote | Invoice) -> Response:
+    content, filename = billing_pdf(db, document)
+    return Response(content, media_type="application/pdf", headers={
+        "Cache-Control": "no-store",
+        "Content-Disposition": f"attachment; filename={filename}",
+    })
+
+
+async def billing_drive_folder(
+    db: Session, document: Quote | Invoice, service: GoogleWorkspaceService,
+) -> str:
+    if document.drive_folder_id:
+        return document.drive_folder_id
+    folder_name, folder_type = (
+        ("Devis", DriveFolderType.BUSINESS_QUOTES)
+        if isinstance(document, Quote) else ("Factures", DriveFolderType.BUSINESS_INVOICES)
+    )
+    tokens = cache_get(f"google_workspace_tokens:{service.user_id}", strict=True)
+    email = tokens.get("email") if tokens else None
+    if email:
+        mapping = db.query(DriveFolderMap).filter_by(
+            workspace_id=document.workspace_id, google_account_id=email,
+            folder_type=folder_type.value, project_id=None,
+        ).order_by(DriveFolderMap.id).first()
+        if mapping:
+            return mapping.drive_folder_id
+
+    parent = "root"
+    for name in ("Radar", "Business", folder_name):
+        folder = await service.find_folder_by_name(name, parent)
+        if not folder:
+            folder = await service.create_folder(name, parent)
+        parent = folder["id"]
+    return parent
+
+
+async def upload_billing_pdf(db: Session, document: Quote | Invoice, user: User) -> dict:
+    # Non-blocking per-document lock avoids competing uploads through the same export action.
+    lock_namespace = 724032666 if isinstance(document, Quote) else 724032667
+    if not db.query(func.pg_try_advisory_xact_lock(lock_namespace, document.id)).scalar():
+        raise HTTPException(409, "Un envoi vers Drive est déjà en cours pour ce document.")
+    db.refresh(document)
+    pdf, filename = billing_pdf(db, document)
+    service = get_google_workspace_service(user.id)
+    signature_properties = {"radarOnsiteSignature": "true"} if document.onsite_signed_at else None
+    try:
+        uploaded = None
+        if document.drive_pdf_id:
+            try:
+                replace_existing = True
+                if signature_properties:
+                    prior = await service.get_file_metadata(document.drive_pdf_id, "id,appProperties")
+                    properties = prior.get("appProperties") or {}
+                    replace_existing = properties.get("radarOnsiteSignature") == "true"
+                if replace_existing:
+                    uploaded = await service.upload_file(pdf, filename, replace_file_id=document.drive_pdf_id)
+            except DriveFileNotFound:
+                pass  # The previous file is unavailable to this Drive account.
+        if uploaded is None:
+            folder_id = await billing_drive_folder(db, document, service)
+            uploaded = await service.upload_file(
+                pdf, filename, parent_folder_id=folder_id, app_properties=signature_properties
+            )
+            document.drive_folder_id = folder_id
+    except TokenExpiredError:
+        raise HTTPException(409, "Connectez Google Drive depuis les intégrations.") from None
+    except RedisError:
+        raise HTTPException(503, "La connexion Google Drive est temporairement indisponible.") from None
+    except GoogleAPIError as error:
+        if error.status_code == 401:
+            raise HTTPException(409, "Reconnectez Google Drive depuis les intégrations.") from None
+        if error.status_code == 403:
+            raise HTTPException(403, "Le compte Google ne peut pas écrire dans ce dossier ou fichier.") from None
+        raise HTTPException(502, "Google Drive n’a pas confirmé la sauvegarde du PDF.") from None
+    except (httpx.RequestError, ValueError):
+        raise HTTPException(502, "Google Drive n’a pas confirmé la sauvegarde du PDF.") from None
+
+    document.drive_pdf_id = uploaded["id"]
+    document.drive_web_view_link = uploaded.get("webViewLink")
+    db.commit()
+    return {
+        "message": "PDF sauvegardé sur Google Drive",
+        "drive_file_id": document.drive_pdf_id,
+        "web_view_link": document.drive_web_view_link,
+    }
 
 
 def check_document_revision(document: Quote | Invoice, expected: datetime | None) -> None:
@@ -903,15 +1024,8 @@ async def generate_quote_pdf(
     
     if not quote:
         raise HTTPException(status_code=404, detail="Devis non trouvé")
-    
-    # Get workspace for emitter info
-    workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
 
-    return StreamingResponse(
-        BytesIO(render_quote_pdf(quote, workspace)),
-        media_type="application/pdf",
-        headers={"Content-Disposition": f"attachment; filename={quote.reference}.pdf"},
-    )
+    return download_billing_pdf(db, quote)
 
 
 def render_quote_pdf(quote: Quote, workspace: Workspace, *, invariant: bool = False) -> bytes:
@@ -1360,274 +1474,12 @@ async def upload_quote_pdf_to_drive(
     quote_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    workspace_id: int = Depends(get_current_workspace_id)
+    workspace_id: int = Depends(get_current_workspace_id),
 ):
-    """Generate PDF and upload to Google Drive, replacing old version if exists"""
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.lib.units import mm
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, HRFlowable
-    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
-    from app.services.google_workspace import GoogleWorkspaceService
-    from app.db.models.account import Account
-    
-    quote = db.query(Quote).options(
-        joinedload(Quote.billing_client),
-        joinedload(Quote.items)
-    ).filter(
-        Quote.id == quote_id,
-        Quote.workspace_id == workspace_id
-    ).first()
-    
-    if not quote:
-        raise HTTPException(status_code=404, detail="Devis non trouvé")
-    
-    # Get user's Google account
-    google_account = db.query(Account).filter(
-        Account.user_id == current_user.id,
-        Account.provider == "google"
-    ).first()
-    
-    if not google_account:
-        raise HTTPException(status_code=400, detail="Connectez votre compte Google pour sauvegarder sur Drive")
-    
-    # Get workspace
-    workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
-    
-    # Generate PDF (same code as above but simplified)
-    buffer = BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=15*mm, leftMargin=15*mm, topMargin=10*mm, bottomMargin=12*mm)
-    styles = getSampleStyleSheet()
-    elements = []
-    
-    # Colors
-    PRIMARY_COLOR = colors.HexColor('#0EA5E9')
-    GRAY_TEXT = colors.HexColor('#6B7280')
-    DARK_TEXT = colors.HexColor('#1F2937')
-    LIGHT_BG = colors.HexColor('#F9FAFB')
-    BORDER_COLOR = colors.HexColor('#E5E7EB')
-    
-    # Calculs
-    subtotal = float(quote.subtotal or 0)
-    discount_pct = float(quote.discount_percent or 0)
-    discount_amt = float(quote.discount_amount or 0)
-    tax_rate = float(quote.tax_rate or 20)
-    tax_amt = float(quote.tax_amount or 0)
-    total = float(quote.total or 0)
-    
-    # Styles
-    company_info_style = ParagraphStyle('CompanyInfo', parent=styles['Normal'], fontSize=8, textColor=GRAY_TEXT, leading=11)
-    total_big_style = ParagraphStyle('TotalBig', parent=styles['Normal'], fontSize=20, fontName='Helvetica-Bold', textColor=DARK_TEXT, alignment=TA_RIGHT)
-    total_label_style = ParagraphStyle('TotalLabel', parent=styles['Normal'], fontSize=9, textColor=GRAY_TEXT, alignment=TA_RIGHT)
-    section_title_style = ParagraphStyle('SectionTitle', parent=styles['Normal'], fontSize=13, fontName='Helvetica-Bold', textColor=PRIMARY_COLOR)
-    ref_style = ParagraphStyle('RefStyle', parent=styles['Normal'], fontSize=10, textColor=GRAY_TEXT, alignment=TA_RIGHT)
-    address_title_style = ParagraphStyle('AddressTitle', parent=styles['Normal'], fontSize=8, textColor=GRAY_TEXT)
-    address_style = ParagraphStyle('Address', parent=styles['Normal'], fontSize=9, textColor=DARK_TEXT, fontName='Helvetica-Bold', leading=12)
-    address_detail_style = ParagraphStyle('AddressDetail', parent=styles['Normal'], fontSize=9, textColor=DARK_TEXT, leading=12)
-    message_style = ParagraphStyle('Message', parent=styles['Normal'], fontSize=9, textColor=GRAY_TEXT, leading=12)
-    date_label_style = ParagraphStyle('DateLabel', parent=styles['Normal'], fontSize=8, textColor=GRAY_TEXT)
-    date_value_style = ParagraphStyle('DateValue', parent=styles['Normal'], fontSize=9, fontName='Helvetica-Bold', textColor=DARK_TEXT)
-    footer_style = ParagraphStyle('Footer', parent=styles['Normal'], fontSize=7, textColor=GRAY_TEXT, leading=9)
-    
-    # Build company info
-    company_lines = []
-    if workspace:
-        if workspace.legal_name: company_lines.append(f"<b>{workspace.legal_name}</b>")
-        if workspace.legal_address: company_lines.append(workspace.legal_address)
-        addr = f"{workspace.legal_postal_code or ''} {workspace.legal_city or ''} {workspace.legal_country or ''}".strip()
-        if addr: company_lines.append(addr)
-        if workspace.siret: company_lines.append(f"SIRET: {workspace.siret}")
-    
-    # Header
-    total_formatted = f"{int(total):,d} €".replace(',', ' ') if total == int(total) else f"{total:,.2f} €".replace(',', ' ').replace('.', ',')
-    header_data = [[
-        Paragraph("", company_info_style),
-        [Paragraph("Montant total", total_label_style), Paragraph(total_formatted, total_big_style)]
-    ]]
-    header_table = Table(header_data, colWidths=[120*mm, 55*mm])
-    header_table.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'), ('ALIGN', (1, 0), (1, 0), 'RIGHT')]))
-    elements.append(header_table)
-    elements.append(Spacer(1, 4*mm))
-    
-    # Title
-    title_data = [[Paragraph("Devis", section_title_style), Paragraph(f"#{quote.reference}", ref_style)]]
-    title_table = Table(title_data, colWidths=[90*mm, 85*mm])
-    title_table.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('ALIGN', (1, 0), (1, 0), 'RIGHT')]))
-    elements.append(title_table)
-    elements.append(Spacer(1, 3*mm))
-    
-    # Client info
-    client_lines = []
-    if quote.billing_client:
-        c = quote.billing_client
-        if c.name: client_lines.append(f"<b>{c.name}</b>")
-        if c.address_line1: client_lines.append(c.address_line1)
-        if c.postal_code or c.city: client_lines.append(f"{c.postal_code or ''} {c.city or ''}")
-    
-    address_data = [[
-        [Paragraph("Adresse de facturation", address_title_style), Paragraph("<br/>".join(company_lines) if company_lines else "-", address_detail_style)],
-        [Paragraph("Devis proposé à", address_title_style), Paragraph(f"A l'attention de {quote.billing_client.name if quote.billing_client else '-'}", address_style)]
-    ]]
-    address_table = Table(address_data, colWidths=[90*mm, 85*mm])
-    address_table.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP')]))
-    elements.append(address_table)
-    elements.append(Spacer(1, 3*mm))
-    
-    # Dates
-    issue_str = quote.issue_date.strftime('%d/%m/%Y') if quote.issue_date else '-'
-    validity_str = quote.validity_date.strftime('%d/%m/%Y') if quote.validity_date else '-'
-    dates_data = [[
-        [Paragraph("Date de devis", date_label_style), Paragraph(issue_str, date_value_style)],
-        [Paragraph("Conditions", date_label_style), Paragraph(quote.terms or "Virement", date_value_style)],
-        [Paragraph("Validité", date_label_style), Paragraph(validity_str, date_value_style)],
-    ]]
-    dates_table = Table(dates_data, colWidths=[60*mm, 60*mm, 55*mm])
-    dates_table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, -1), LIGHT_BG), ('TOPPADDING', (0, 0), (-1, -1), 2*mm), ('BOTTOMPADDING', (0, 0), (-1, -1), 2*mm)]))
-    elements.append(dates_table)
-    elements.append(Spacer(1, 3*mm))
-    
-    # Items table
-    items_header = ["N°", "Article", "Qté", "Prix HT", "TVA", "Total HT"]
-    table_data = [items_header]
-    for idx, item in enumerate(sorted(quote.items, key=lambda x: x.position), 1):
-        table_data.append([str(idx), item.description, f"{int(item.quantity)}", f"{float(item.unit_price):,.0f} €".replace(',', ' '), f"{int(tax_rate)}%", f"{float(item.line_total):,.0f} €".replace(',', ' ')])
-    
-    items_table = Table(table_data, colWidths=[12*mm, 75*mm, 18*mm, 28*mm, 18*mm, 28*mm])
-    items_table.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, 0), PRIMARY_COLOR), ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 8),
-        ('ALIGN', (0, 0), (-1, 0), 'CENTER'), ('FONTSIZE', (0, 1), (-1, -1), 9),
-        ('ALIGN', (2, 1), (-1, -1), 'RIGHT'), ('LINEBELOW', (0, 0), (-1, -1), 0.5, BORDER_COLOR),
-        ('TOPPADDING', (0, 0), (-1, -1), 6), ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
-    ]))
-    elements.append(items_table)
-    elements.append(Spacer(1, 3*mm))
-    
-    # Totals
-    totals_data = [["", "", "", "", "Total HT", f"{subtotal:,.0f} €".replace(',', ' ')], ["", "", "", "", "TVA", f"{tax_amt:,.0f} €".replace(',', ' ')], ["", "", "", "", "Total TTC", f"{total:,.2f} €".replace(',', ' ').replace('.', ',')]]
-    totals_table = Table(totals_data, colWidths=[12*mm, 75*mm, 18*mm, 28*mm, 18*mm, 28*mm])
-    totals_table.setStyle(TableStyle([('ALIGN', (-2, 0), (-1, -1), 'RIGHT'), ('FONTNAME', (-2, -1), (-1, -1), 'Helvetica-Bold')]))
-    elements.append(totals_table)
-    elements.append(Spacer(1, 3*mm))
-    
-    # Client banking info (if available)
-    if quote.billing_client and quote.billing_client.iban_encrypted:
-        client_iban_masked = mask_iban(decrypt_iban(quote.billing_client.iban_encrypted))
-        client_bank_name = quote.billing_client.bank_name or ""
-        client_bic = quote.billing_client.bic or ""
-        
-        client_bank_info = f"IBAN Client: <b>{client_iban_masked}</b>"
-        if client_bic:
-            client_bank_info += f"  |  BIC: <b>{client_bic}</b>"
-        if client_bank_name:
-            client_bank_info += f"  |  Banque: <b>{client_bank_name}</b>"
-        
-        elements.append(Paragraph(client_bank_info, footer_style))
-        elements.append(Spacer(1, 3*mm))
-    
-    # Footer
-    elements.append(HRFlowable(width="100%", thickness=0.5, color=BORDER_COLOR))
-    elements.append(Spacer(1, 3*mm))
-
-    if workspace and workspace.tva_franchise:
-        elements.append(Paragraph("<b>TVA non applicable, article 293 B du Code Général des Impôts.</b>", footer_style))
-        elements.append(Spacer(1, 2*mm))
-
-    legal_text = "Les conditions d’escompte, d’échéance et de pénalités sont celles acceptées dans les documents commerciaux applicables."
-    elements.append(Paragraph(legal_text, footer_style))
-    elements.append(Spacer(1, 3*mm))
-
-    reg_parts = []
-    if workspace:
-        if workspace.forme_juridique:
-            forme = workspace.forme_juridique
-            if workspace.capital_social:
-                forme += f" au capital de {workspace.capital_social}"
-            reg_parts.append(forme)
-        if workspace.rcs_city:
-            siren = workspace.siret[:9] if workspace.siret and len(workspace.siret) >= 9 else ""
-            reg_parts.append(f"RCS {workspace.rcs_city} {siren}".strip())
-        if workspace.siret:
-            reg_parts.append(f"SIRET: {workspace.siret}")
-        if workspace.vat_number and not workspace.tva_franchise:
-            reg_parts.append(f"TVA: {workspace.vat_number}")
-    elements.append(Paragraph("  •  ".join(reg_parts) if reg_parts else "", footer_style))
-    elements.append(Spacer(1, 4*mm))
-
-    sig_style = ParagraphStyle('SigStyle', parent=styles['Normal'], fontSize=9, textColor=DARK_TEXT)
-    sig_data = [[
-        [Paragraph("<b>Bon pour accord</b>", sig_style), Paragraph("Date et signature du client :", ParagraphStyle('SigLabel', fontSize=8, textColor=GRAY_TEXT)), Spacer(1, 12*mm)],
-        [Paragraph("", sig_style)]
-    ]]
-    sig_table = Table(sig_data, colWidths=[90*mm, 85*mm])
-    sig_table.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'), ('BOX', (0, 0), (0, 0), 0.5, BORDER_COLOR)]))
-    elements.append(sig_table)
-    
-    doc.build(elements)
-    pdf_bytes = buffer.getvalue()
-    
-    # Initialize Google service
-    try:
-        google_service = GoogleWorkspaceService(current_user.id)
-        
-        # Delete old PDF if exists
-        if quote.drive_pdf_id:
-            try:
-                await google_service.delete_file(quote.drive_pdf_id)
-            except Exception:
-                pass  # Ignore if file doesn't exist
-        
-        # Find or create Radar/Business/Devis folder
-        folder_id = quote.drive_folder_id
-        if not folder_id:
-            # Try DriveFolderMap first
-            from app.db.models.drive_folder_map import DriveFolderMap, DriveFolderType
-            folder_map = db.query(DriveFolderMap).filter(
-                DriveFolderMap.workspace_id == workspace_id,
-                DriveFolderMap.folder_type == DriveFolderType.BUSINESS_QUOTES.value
-            ).first()
-            if folder_map:
-                folder_id = folder_map.drive_folder_id
-            else:
-                # Fallback: create Radar/Business/Devis manually
-                radar_folder = await google_service.find_folder_by_name("Radar")
-                if not radar_folder:
-                    radar_folder = await google_service.create_folder("Radar")
-                business_folder = await google_service.find_folder_by_name("Business", radar_folder["id"])
-                if not business_folder:
-                    business_folder = await google_service.create_folder("Business", radar_folder["id"])
-                devis_folder = await google_service.find_folder_by_name("Devis", business_folder["id"])
-                if not devis_folder:
-                    devis_folder = await google_service.create_folder("Devis", business_folder["id"])
-                folder_id = devis_folder["id"]
-            
-            quote.drive_folder_id = folder_id
-        
-        # Upload new PDF
-        filename = f"{quote.reference}.pdf"
-        file_metadata = await google_service.upload_file(
-            file_content=pdf_bytes,
-            filename=filename,
-            mime_type="application/pdf",
-            parent_folder_id=folder_id
-        )
-        
-        # Store the new file ID
-        quote.drive_pdf_id = file_metadata.get('id')
-        quote.drive_web_view_link = file_metadata.get('webViewLink')
-        
-        db.commit()
-        
-        return {
-            "message": "PDF sauvegardé sur Google Drive",
-            "drive_file_id": quote.drive_pdf_id,
-            "web_view_link": quote.drive_web_view_link
-        }
-        
-    except Exception as e:
-        logger.exception(f"Erreur Google Drive devis: {e}")
-        raise HTTPException(status_code=500, detail="Erreur Google Drive")
+    quote = db.query(Quote).filter_by(id=quote_id, workspace_id=workspace_id).first()
+    if quote is None:
+        raise HTTPException(404, "Devis non trouvé")
+    return await upload_billing_pdf(db, quote, current_user)
 
 
 # ============ Invoice Endpoints ============
@@ -1922,13 +1774,7 @@ async def generate_invoice_pdf(
     if not invoice:
         raise HTTPException(status_code=404, detail="Facture non trouvée")
 
-    workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
-
-    return StreamingResponse(
-        BytesIO(render_invoice_pdf(invoice, workspace)),
-        media_type="application/pdf",
-        headers={"Content-Disposition": f"attachment; filename={invoice.reference}.pdf"},
-    )
+    return download_billing_pdf(db, invoice)
 
 
 def render_invoice_pdf(invoice: Invoice, workspace: Workspace, *, invariant: bool = False) -> bytes:
@@ -2252,285 +2098,12 @@ async def upload_invoice_pdf_to_drive(
     invoice_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    workspace_id: int = Depends(get_current_workspace_id)
+    workspace_id: int = Depends(get_current_workspace_id),
 ):
-    """Generate invoice PDF and upload to Google Drive, replacing old version if exists"""
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.lib.units import mm
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, HRFlowable
-    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
-    from app.services.google_workspace import GoogleWorkspaceService
-    from app.db.models.account import Account
-
-    invoice = db.query(Invoice).options(
-        joinedload(Invoice.billing_client),
-        joinedload(Invoice.items)
-    ).filter(
-        Invoice.id == invoice_id,
-        Invoice.workspace_id == workspace_id
-    ).first()
-
-    if not invoice:
-        raise HTTPException(status_code=404, detail="Facture non trouvée")
-
-    # Check Google account
-    google_account = db.query(Account).filter(
-        Account.user_id == current_user.id,
-        Account.provider == "google"
-    ).first()
-
-    if not google_account:
-        raise HTTPException(status_code=400, detail="Connectez votre compte Google pour sauvegarder sur Drive")
-
-    workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
-    workspace, frozen_client = frozen_parties(invoice, workspace)
-
-    # ---- Generate PDF (same as GET endpoint) ----
-    subtotal = float(invoice.subtotal or 0)
-    discount_pct = float(invoice.discount_percent or 0)
-    discount_amt = float(invoice.discount_amount or 0)
-    tax_rate = float(invoice.tax_rate if invoice.tax_rate is not None else 20)
-    tax_amt = float(invoice.tax_amount or 0)
-    total = float(invoice.total or 0)
-    amount_paid = float(invoice.amount_paid or 0)
-    remaining = total - amount_paid
-
-    buffer = BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=15*mm, leftMargin=15*mm, topMargin=10*mm, bottomMargin=12*mm)
-    styles = getSampleStyleSheet()
-    elements = []
-
-    PRIMARY_COLOR = colors.HexColor('#7C3AED')
-    GRAY_TEXT = colors.HexColor('#6B7280')
-    DARK_TEXT = colors.HexColor('#1F2937')
-    LIGHT_BG = colors.HexColor('#F9FAFB')
-    BORDER_COLOR = colors.HexColor('#E5E7EB')
-
-    company_info_style = ParagraphStyle('CompanyInfo', parent=styles['Normal'], fontSize=8, textColor=GRAY_TEXT, leading=11)
-    total_big_style = ParagraphStyle('TotalBig', parent=styles['Normal'], fontSize=20, fontName='Helvetica-Bold', textColor=DARK_TEXT, alignment=TA_RIGHT)
-    total_label_style = ParagraphStyle('TotalLabel', parent=styles['Normal'], fontSize=9, textColor=GRAY_TEXT, alignment=TA_RIGHT)
-    section_title_style = ParagraphStyle('SectionTitle', parent=styles['Normal'], fontSize=13, fontName='Helvetica-Bold', textColor=PRIMARY_COLOR)
-    ref_style = ParagraphStyle('RefStyle', parent=styles['Normal'], fontSize=10, textColor=GRAY_TEXT, alignment=TA_RIGHT)
-    address_title_style = ParagraphStyle('AddressTitle', parent=styles['Normal'], fontSize=8, textColor=GRAY_TEXT)
-    address_style = ParagraphStyle('Address', parent=styles['Normal'], fontSize=9, textColor=DARK_TEXT, fontName='Helvetica-Bold', leading=12)
-    address_detail_style = ParagraphStyle('AddressDetail', parent=styles['Normal'], fontSize=9, textColor=DARK_TEXT, leading=12)
-    message_style = ParagraphStyle('Message', parent=styles['Normal'], fontSize=9, textColor=GRAY_TEXT, leading=12)
-    date_label_style = ParagraphStyle('DateLabel', parent=styles['Normal'], fontSize=8, textColor=GRAY_TEXT)
-    date_value_style = ParagraphStyle('DateValue', parent=styles['Normal'], fontSize=9, fontName='Helvetica-Bold', textColor=DARK_TEXT)
-    footer_style = ParagraphStyle('Footer', parent=styles['Normal'], fontSize=7, textColor=GRAY_TEXT, leading=9)
-
-    # Company info
-    company_lines = []
-    if workspace:
-        if workspace.legal_name: company_lines.append(f"<b>{workspace.legal_name}</b>")
-        if workspace.legal_address: company_lines.append(workspace.legal_address)
-        addr = f"{workspace.legal_postal_code or ''} {workspace.legal_city or ''} {workspace.legal_country or ''}".strip()
-        if addr: company_lines.append(addr)
-        if workspace.siret: company_lines.append(f"SIRET: {workspace.siret}")
-        if workspace.vat_number: company_lines.append(f"TVA: {workspace.vat_number}")
-
-    # Header
-    total_formatted = f"{int(total):,d} €".replace(',', ' ') if total == int(total) else f"{total:,.2f} €".replace(',', ' ').replace('.', ',')
-    header_data = [[
-        Paragraph("", company_info_style),
-        [Paragraph("Montant total TTC", total_label_style), Paragraph(total_formatted, total_big_style)]
-    ]]
-    header_table = Table(header_data, colWidths=[120*mm, 55*mm])
-    header_table.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'), ('ALIGN', (1, 0), (1, 0), 'RIGHT')]))
-    elements.append(header_table)
-    elements.append(Spacer(1, 4*mm))
-
-    # Title
-    title_data = [[Paragraph("Brouillon de facture" if invoice.status == InvoiceStatus.DRAFT else "Facture", section_title_style), Paragraph(f"#{invoice.reference}", ref_style)]]
-    title_table = Table(title_data, colWidths=[90*mm, 85*mm])
-    title_table.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('ALIGN', (1, 0), (1, 0), 'RIGHT')]))
-    elements.append(title_table)
-    elements.append(Spacer(1, 3*mm))
-
-    # Client info
-    client_lines = []
-    contact_name = "-"
-    if frozen_client:
-        c = frozen_client
-        if c.company_name: client_lines.append(f"<b>{c.company_name}</b>")
-        elif c.name: client_lines.append(f"<b>{c.name}</b>")
-        if c.contact_first_name or c.contact_last_name:
-            parts = []
-            if c.contact_first_name: parts.append(c.contact_first_name)
-            if c.contact_last_name: parts.append(c.contact_last_name)
-            contact_name = " ".join(parts)
-        elif c.name: contact_name = c.name
-        if c.address_line1: client_lines.append(c.address_line1)
-        client_addr = ""
-        if c.postal_code: client_addr += c.postal_code
-        if c.city: client_addr += f" {c.city}"
-        if client_addr: client_lines.append(client_addr)
-
-    address_data = [[
-        [Paragraph("Adresse de facturation", address_title_style), Paragraph("<br/>".join(company_lines) if company_lines else "-", address_detail_style)],
-        [Paragraph("Facture adressée à", address_title_style), Paragraph(f"A l'attention de {contact_name}", address_style)]
-    ]]
-    address_table = Table(address_data, colWidths=[90*mm, 85*mm])
-    address_table.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP')]))
-    elements.append(address_table)
-    elements.append(Spacer(1, 3*mm))
-
-    # Dates
-    issue_str = invoice.issue_date.strftime('%d/%m/%Y') if invoice.issue_date else '-'
-    due_str = invoice.due_date.strftime('%d/%m/%Y') if invoice.due_date else '-'
-    dates_data = [[
-        [Paragraph("Date de facture", date_label_style), Paragraph(issue_str, date_value_style)],
-        [Paragraph("Date d'échéance", date_label_style), Paragraph(due_str, date_value_style)],
-        [Paragraph("Conditions", date_label_style), Paragraph(invoice.terms or "Virement", date_value_style)],
-        [Paragraph("Statut", date_label_style), Paragraph(invoice.status.value.upper(), date_value_style)],
-    ]]
-    dates_table = Table(dates_data, colWidths=[45*mm, 45*mm, 45*mm, 40*mm])
-    dates_table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, -1), LIGHT_BG), ('TOPPADDING', (0, 0), (-1, -1), 2*mm), ('BOTTOMPADDING', (0, 0), (-1, -1), 2*mm), ('LEFTPADDING', (0, 0), (-1, -1), 3*mm)]))
-    elements.append(dates_table)
-    elements.append(Spacer(1, 3*mm))
-
-    # Items table
-    items_header = ["N°", "ARTICLE", "QTÉ", "PRIX HT", "TVA", "MONTANT HT", "MONTANT TTC"]
-    table_data = [items_header]
-    for idx, item in enumerate(sorted(invoice.items, key=lambda x: x.position), 1):
-        item_tax = float(item.line_total) * (tax_rate / 100)
-        item_ttc = float(item.line_total) + item_tax
-        table_data.append([
-            str(idx), item.description, f"{int(item.quantity)}",
-            f"{float(item.unit_price):,.0f} €".replace(',', ' '), f"{int(tax_rate)}%",
-            f"{float(item.line_total):,.0f} €".replace(',', ' '), f"{item_ttc:,.0f} €".replace(',', ' ')
-        ])
-
-    items_table = Table(table_data, colWidths=[10*mm, 55*mm, 22*mm, 28*mm, 15*mm, 25*mm, 25*mm])
-    items_table.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, 0), PRIMARY_COLOR), ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 7),
-        ('ALIGN', (0, 0), (-1, 0), 'CENTER'), ('FONTSIZE', (0, 1), (-1, -1), 9),
-        ('ALIGN', (2, 1), (-1, -1), 'RIGHT'), ('LINEBELOW', (0, 0), (-1, -1), 0.5, BORDER_COLOR),
-        ('TOPPADDING', (0, 0), (-1, -1), 6), ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
-    ]))
-    elements.append(items_table)
-    elements.append(Spacer(1, 3*mm))
-
-    # Totals
-    totals_data = [
-        ["", "", "", "", "", "Total HT", f"{subtotal:,.0f} €".replace(',', ' ')],
-        ["", "", "", "", "", "Total TVA", f"{tax_amt:,.0f} €".replace(',', ' ')],
-    ]
-    if discount_pct > 0:
-        totals_data.insert(1, ["", "", "", "", "", f"Remise ({discount_pct:.0f}%)", f"-{discount_amt:,.0f} €".replace(',', ' ')])
-    totals_data.append(["", "", "", "", "", "Total TTC", f"{total:,.2f} €".replace(',', ' ').replace('.', ',')])
-    if amount_paid > 0:
-        totals_data.append(["", "", "", "", "", "Déjà payé", f"-{amount_paid:,.2f} €".replace(',', ' ').replace('.', ',')])
-        totals_data.append(["", "", "", "", "", "Reste à payer", f"{remaining:,.2f} €".replace(',', ' ').replace('.', ',')])
-    totals_table = Table(totals_data, colWidths=[10*mm, 55*mm, 22*mm, 28*mm, 15*mm, 25*mm, 25*mm])
-    totals_table.setStyle(TableStyle([('ALIGN', (-2, 0), (-1, -1), 'RIGHT'), ('FONTNAME', (-2, -1), (-1, -1), 'Helvetica-Bold'), ('FONTSIZE', (-2, -1), (-1, -1), 11)]))
-    elements.append(totals_table)
-    elements.append(Spacer(1, 3*mm))
-
-    # Payment info
-    payment_info = workspace.payment_info if workspace and workspace.payment_info else {}
-    iban = payment_info.get('iban', '')
-    account_name = payment_info.get('account_name', workspace.legal_name if workspace else '-')
-    if iban:
-        payment_data = [[Paragraph(f"<b>Paiement souhaité par virement bancaire</b>", ParagraphStyle('PayT', fontSize=9, fontName='Helvetica-Bold'))],
-                        [Paragraph(f"Nom associé au compte: <b>{account_name}</b><br/>IBAN: <b>{iban}</b>", ParagraphStyle('PayD', fontSize=8, textColor=GRAY_TEXT))]]
-        payment_table = Table(payment_data, colWidths=[175*mm])
-        payment_table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, -1), LIGHT_BG), ('TOPPADDING', (0, 0), (-1, -1), 3*mm), ('BOTTOMPADDING', (0, 0), (-1, -1), 3*mm), ('LEFTPADDING', (0, 0), (-1, -1), 4*mm)]))
-        elements.append(payment_table)
-        elements.append(Spacer(1, 3*mm))
-
-    # Footer
-    elements.append(HRFlowable(width="100%", thickness=0.5, color=BORDER_COLOR))
-    elements.append(Spacer(1, 3*mm))
-
-    if workspace and workspace.tva_franchise:
-        elements.append(Paragraph("<b>TVA non applicable, article 293 B du Code Général des Impôts.</b>", footer_style))
-        elements.append(Spacer(1, 2*mm))
-
-    legal_text = invoice_legal_text(invoice)
-    elements.append(Paragraph(legal_text, footer_style))
-    elements.append(Spacer(1, 3*mm))
-
-    reg_parts = []
-    if workspace:
-        if workspace.forme_juridique:
-            forme = workspace.forme_juridique
-            if workspace.capital_social:
-                forme += f" au capital de {workspace.capital_social}"
-            reg_parts.append(forme)
-        if workspace.rcs_city:
-            siren = workspace.siret[:9] if workspace.siret and len(workspace.siret) >= 9 else ""
-            reg_parts.append(f"RCS {workspace.rcs_city} {siren}".strip())
-        if workspace.siret:
-            reg_parts.append(f"SIRET: {workspace.siret}")
-        if workspace.vat_number and not workspace.tva_franchise:
-            reg_parts.append(f"TVA: {workspace.vat_number}")
-    elements.append(Paragraph("  •  ".join(reg_parts) if reg_parts else "", footer_style))
-
-    doc.build(elements)
-    pdf_bytes = buffer.getvalue()
-
-    # ---- Upload to Google Drive ----
-    try:
-        google_service = GoogleWorkspaceService(current_user.id)
-
-        # Delete old PDF if exists
-        if invoice.drive_pdf_id:
-            try:
-                await google_service.delete_file(invoice.drive_pdf_id)
-            except Exception:
-                pass
-
-        # Find or create Radar/Business/Factures folder
-        folder_id = invoice.drive_folder_id
-        if not folder_id:
-            # Try DriveFolderMap first
-            from app.db.models.drive_folder_map import DriveFolderMap, DriveFolderType
-            folder_map = db.query(DriveFolderMap).filter(
-                DriveFolderMap.workspace_id == workspace_id,
-                DriveFolderMap.folder_type == DriveFolderType.BUSINESS_INVOICES.value
-            ).first()
-            if folder_map:
-                folder_id = folder_map.drive_folder_id
-            else:
-                # Fallback: create Radar/Business/Factures manually
-                radar_folder = await google_service.find_folder_by_name("Radar")
-                if not radar_folder:
-                    radar_folder = await google_service.create_folder("Radar")
-                business_folder = await google_service.find_folder_by_name("Business", radar_folder["id"])
-                if not business_folder:
-                    business_folder = await google_service.create_folder("Business", radar_folder["id"])
-                factures_folder = await google_service.find_folder_by_name("Factures", business_folder["id"])
-                if not factures_folder:
-                    factures_folder = await google_service.create_folder("Factures", business_folder["id"])
-                folder_id = factures_folder["id"]
-            invoice.drive_folder_id = folder_id
-
-        # Upload new PDF
-        filename = f"{invoice.reference}.pdf"
-        file_metadata = await google_service.upload_file(
-            file_content=pdf_bytes,
-            filename=filename,
-            mime_type="application/pdf",
-            parent_folder_id=folder_id
-        )
-
-        invoice.drive_pdf_id = file_metadata.get('id')
-        invoice.drive_web_view_link = file_metadata.get('webViewLink')
-        db.commit()
-
-        return {
-            "message": "PDF facture sauvegardé sur Google Drive",
-            "drive_file_id": invoice.drive_pdf_id,
-            "web_view_link": invoice.drive_web_view_link
-        }
-
-    except Exception as e:
-        logger.exception(f"Erreur Google Drive facture: {e}")
-        raise HTTPException(status_code=500, detail="Erreur Google Drive")
+    invoice = db.query(Invoice).filter_by(id=invoice_id, workspace_id=workspace_id).first()
+    if invoice is None:
+        raise HTTPException(404, "Facture non trouvée")
+    return await upload_billing_pdf(db, invoice, current_user)
 
 
 # ============ Dashboard Endpoint ============

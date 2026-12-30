@@ -24,6 +24,7 @@ from app.api.billing import (
     render_invoice_pdf,
     render_quote_pdf,
     require_signature_client,
+    signed_billing_pdf,
 )
 from app.api.deps import can_write_workspace, get_current_user, get_current_workspace_id, get_db
 from app.db.models.billing import BillingSignature, Invoice, InvoiceStatus, Quote, QuoteStatus
@@ -198,11 +199,10 @@ def download(
     db: Session = Depends(get_db),
     workspace_id: int = Depends(get_current_workspace_id),
 ):
-    field = "quote_id" if kind == "quotes" else "invoice_id"
-    proof = db.query(BillingSignature).filter_by(workspace_id=workspace_id, **{field: document_id}).first()
-    if proof is None:
+    pdf = signed_billing_pdf(db, workspace_id, document_id, kind=kind)
+    if pdf is None:
         raise HTTPException(404, "Aucun exemplaire signé pour ce document.")
-    return Response(proof.signed_pdf, media_type="application/pdf", headers={
+    return Response(pdf, media_type="application/pdf", headers={
         **NO_STORE,
         "Content-Disposition": f'attachment; filename="{kind}-{document_id}-signe.pdf"',
     })

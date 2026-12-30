@@ -76,6 +76,7 @@ export function OnsiteSignature({
   blockedReason?: string;
 }) {
   const canWrite = useSubscriptionStore(state => state.subscription?.can_write === true);
+  if (!signedAt && canWrite && !blockedReason) return null;
   return (
     <Card>
       <CardHeader><CardTitle>Signature sur place</CardTitle></CardHeader>
@@ -87,15 +88,27 @@ export function OnsiteSignature({
           </>
         ) : !canWrite ? (
           <p className="text-sm text-muted-foreground">Le recueil de la signature est réservé aux membres autorisés à modifier les documents.</p>
-        ) : blockedReason ? <p className="text-sm text-muted-foreground">{blockedReason}</p> : (
-          <Button asChild>
-            <Link href={documentPath(kind, id) + "/signature"}>
-              <PenLine aria-hidden="true" className="mr-2 h-4 w-4" /> Faire signer au client
-            </Link>
-          </Button>
-        )}
+        ) : <p className="text-sm text-muted-foreground">{blockedReason}</p>}
       </CardContent>
     </Card>
+  );
+}
+
+export function OnsiteSignatureAction({
+  kind, id, disabled = false,
+}: {
+  kind: Kind;
+  id: number;
+  disabled?: boolean;
+}) {
+  const canWrite = useSubscriptionStore(state => state.subscription?.can_write === true);
+  if (!canWrite) return null;
+  const label = <><PenLine aria-hidden="true" className="mr-2 h-4 w-4" /> Faire signer</>;
+  if (disabled) return <Button type="button" disabled>{label}</Button>;
+  return (
+    <Button asChild>
+      <Link href={documentPath(kind, id) + "/signature"}>{label}</Link>
+    </Button>
   );
 }
 
