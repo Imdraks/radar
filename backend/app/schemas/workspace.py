@@ -2,8 +2,9 @@
 Pydantic Schemas for Workspace
 """
 from datetime import datetime
+import re
 from typing import Optional, List
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from enum import Enum
 
 
@@ -56,6 +57,19 @@ class WorkspaceUpdate(BaseModel):
     capital_social: Optional[str] = Field(None, max_length=50)
     rcs_city: Optional[str] = Field(None, max_length=100)
     tva_franchise: Optional[bool] = None
+    sepa_creditor_identifier: Optional[str] = Field(None, max_length=70)
+
+    @field_validator("sepa_creditor_identifier")
+    @classmethod
+    def validate_sepa_creditor_identifier(cls, value: str | None) -> str | None:
+        normalized = re.sub(r"\s+", "", value or "").upper()
+        if not normalized:
+            return None
+        if not re.fullmatch(r"[A-Z]{2}[0-9]{2}[A-Z0-9]{4,31}", normalized):
+            raise ValueError("Vérifiez le format de l’identifiant créancier SEPA.")
+        if normalized.startswith("FR") and not re.fullmatch(r"FR[0-9]{2}[A-Z0-9]{3}[0-9]{6}", normalized):
+            raise ValueError("Un identifiant créancier SEPA français comporte 13 caractères.")
+        return normalized
 
 
 class WorkspaceMemberResponse(BaseModel):
@@ -108,6 +122,7 @@ class WorkspaceResponse(BaseModel):
     capital_social: Optional[str] = None
     rcs_city: Optional[str] = None
     tva_franchise: Optional[bool] = None
+    sepa_creditor_identifier: Optional[str] = None
     
     # Members count
     members_count: int = 0

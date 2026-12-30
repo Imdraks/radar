@@ -56,6 +56,7 @@ def migrate_binaries(db):
         ("users", "avatar_image", "user-avatar"),
         ("external_client_contracts", "document", "platform-contract"),
         ("billing_signatures", "signed_pdf", "billing-signature"),
+        ("invoice_sepa_mandates", "signed_pdf", "sepa-mandate"),
     ]:
         # Small row batches: contract PDFs may be several megabytes each.
         last = 0

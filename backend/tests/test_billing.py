@@ -267,6 +267,112 @@ def test_document_details_and_lines_are_saved_together(
         assert response.status_code == 400, response.text
 
 
+@pytest.mark.parametrize("invoice_signature", [False, True])
+def test_sepa_mandate_preserves_optional_invoice_signature_and_pdf(
+    client, db_session, actors, headers, invoice_signature
+):
+    workspace, other_workspace = actors[1]
+    workspace.plan = other_workspace.plan = "business"
+    db_session.commit()
+    auth = headers()
+    created = client.post(
+        "/api/v1/billing/invoices", headers=auth,
+        json={
+            "title": "Production de recette",
+            "terms": "Mandat de prélèvement",
+            "items": [{"description": "Captation", "quantity": 1, "unit_price": 100}],
+        },
+    )
+    assert created.status_code == 200 and not created.json()["onsite_signature_enabled"]
+    invoice_id = created.json()["id"]
+    ready_to_issue(db_session, workspace, invoice_id)
+    invoice = db_session.get(Invoice, invoice_id)
+    invoice.onsite_signature_enabled = invoice_signature
+    workspace.sepa_creditor_identifier = None
+    db_session.commit()
+    url = f"/api/v1/billing/invoices/{invoice_id}"
+    mandate = url + "/sepa-mandate"
+    assert client.get(mandate, headers=auth).json()["blocked_reason"] == "invoice_not_issued"
+    assert client.post(mandate + "/prepare", headers=auth).status_code == 409
+    assert client.post(url + "/send", headers=auth).status_code == 200
+
+    image = Image.new("RGB", (200, 80), "white")
+    ImageDraw.Draw(image).line([(10, 52), (41, 12), (57, 55), (92, 24), (175, 42)], fill="black", width=5)
+    stream = BytesIO()
+    image.save(stream, format="PNG")
+    trace = base64.b64encode(stream.getvalue()).decode()
+
+    if invoice_signature:
+        assert client.get(mandate, headers=auth).json()["blocked_reason"] == "invoice_not_signed"
+        assert client.post(mandate + "/prepare", headers=auth).status_code == 409
+        signature = url + "/onsite-signature"
+        preview = client.get(signature + "/preview", headers=auth).json()
+        signed = client.post(signature, headers=auth, json={
+            "signer_name": "Camille de Recette",
+            "consent": True,
+            "attestation": preview["attestation"],
+            "document_version": preview["document_version"],
+            "document_sha256": preview["document_sha256"],
+            "signature_png": trace,
+        })
+        assert signed.status_code == 201, signed.text
+
+    assert client.get(mandate, headers=auth).json()["blocked_reason"] == "missing_creditor_identifier"
+    config = client.patch(f"/api/v1/workspaces/{workspace.id}", headers=auth, json={
+        "sepa_creditor_identifier": "FR12 ZZZ 123456",
+    })
+    assert config.status_code == 200, config.text
+    assert config.json()["sepa_creditor_identifier"] == "FR12ZZZ123456"
+    prepared = client.post(mandate + "/prepare", headers=auth)
+    assert prepared.status_code == 200, prepared.text
+    reference = prepared.json()["reference"]
+    assert len(reference) == 35
+    assert client.post(mandate + "/prepare", headers=auth).json()["reference"] == reference
+    assert client.get(mandate + "/pdf", headers=headers(1)).status_code == 404
+    assert client.get(mandate + "/pdf", headers=headers(3)).status_code == 403
+
+    download = client.get(mandate + "/pdf", headers=auth)
+    assert download.status_code == 200 and download.headers["cache-control"] == "no-store"
+    paper = PdfReader(BytesIO(download.content))
+    assert len(paper.pages) == 1
+    assert {"holder", "iban", "bic", "date_place", "signer"} <= set(paper.get_fields() or {})
+    assert not paper.get_fields()["iban"]["/V"]
+    assert reference in "".join(page.extract_text() for page in paper.pages)
+    assert "a-completer.pdf" in download.headers["content-disposition"]
+
+    bank = {"holder_name": "TEST customer", "iban": "DE89 3704 0044 0532 0130 00", "place": "Paris"}
+    assert client.post(mandate + "/preview", headers=auth, json={**bank, "iban": "DE11 3704 0044 0532 0130 00"}).status_code == 422
+    review = client.post(mandate + "/preview", headers=auth, json=bank)
+    assert review.status_code == 200, review.text
+    proof = {
+        **bank, "signer_name": "Camille de Recette", "consent": True,
+        "signature_png": trace, "document_sha256": review.json()["document_sha256"],
+    }
+    assert client.post(mandate + "/sign", headers=auth, json={**proof, "place": "Lyon"}).status_code == 409
+    signed = client.post(mandate + "/sign", headers=auth, json=proof)
+    assert signed.status_code == 201, signed.text
+    assert signed.json()["reference"] == reference
+    assert client.post(mandate + "/sign", headers=auth, json=proof).status_code == 409
+    archive = client.get(mandate + "/pdf", headers=auth)
+    assert archive.status_code == 200 and "signe.pdf" in archive.headers["content-disposition"]
+    final = PdfReader(BytesIO(archive.content))
+    assert len(final.pages) == 1
+    content = "\n".join(page.extract_text() for page in final.pages)
+    assert "DE89 3704 0044 0532 0130 00" in content
+    assert "Camille de Recette" in content and "Prélèvement ponctuel" in content
+    assert not final.get_fields()
+    raw = db_session.execute(
+        text("SELECT signed_pdf FROM invoice_sepa_mandates WHERE invoice_id = :id"), {"id": invoice_id},
+    ).scalar_one()
+    assert bytes(raw).startswith(b"radar-blob:v1:")
+    assert client.get(url, headers=auth).json()["onsite_signature_enabled"] is invoice_signature
+    export = client.get(f"/api/v1/privacy/workspace-export?workspace_id={workspace.id}", headers=auth)
+    assert export.status_code == 200, export.text[:200]
+    with ZipFile(BytesIO(export.content)) as files:
+        signed_file = next(name for name in files.namelist() if name.startswith("documents/mandat-sepa-"))
+        assert files.read(signed_file) == archive.content
+
+
 @pytest.mark.parametrize("kind", ["quotes", "invoices"])
 def test_onsite_signature_preserves_reviewed_pdf_and_enforces_document_status(
     client, db_session, actors, headers, kind, monkeypatch
