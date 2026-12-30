@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session
 
 from app.api.billing_signatures import NO_STORE, decode_signature
 from app.api.deps import can_write_workspace, get_current_user, get_current_workspace, get_db
-from app.db.models.billing import BillingSignature, Invoice, InvoiceSepaMandate
+from app.core.encryption import decrypt_iban, format_iban
+from app.db.models.billing import BillingClient, BillingSignature, Invoice, InvoiceSepaMandate
 from app.db.models.user import User
 from app.db.models.workspace import Workspace
 from app.services.invoice_lifecycle import PAYABLE, audit, compact_registration_number, locked_invoice
@@ -33,6 +34,7 @@ router = APIRouter(
     prefix="/invoices/{invoice_id}/sepa-mandate",
     dependencies=[Depends(require_mandate_access)],
 )
+BIC_PATTERN = re.compile(r"[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?")
 
 
 class MandateDetails(BaseModel):
@@ -55,7 +57,7 @@ class MandateDetails(BaseModel):
     @classmethod
     def normalize_bic(cls, value: str) -> str:
         bic = re.sub(r"\s+", "", value).upper()
-        if bic and not re.fullmatch(r"[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?", bic):
+        if bic and not BIC_PATTERN.fullmatch(bic):
             raise ValueError("BIC invalide.")
         return bic
 
@@ -128,13 +130,16 @@ def ensure_ready(db: Session, invoice: Invoice, workspace: Workspace, mandate=No
         raise HTTPException(409, BLOCKED_MESSAGES[reason])
 
 
-def mandate_metadata(mandate, reason=None):
-    return JSONResponse({
+def mandate_metadata(mandate, reason=None, *, bank_details=None):
+    data = {
         "reference": mandate.reference if mandate else None,
         "signed_at": mandate.signed_at.isoformat() if mandate and mandate.signed_at else None,
             "debtor_name": mandate.parties["debtor"]["name"] if mandate else None,
         "blocked_reason": reason,
-    }, headers=NO_STORE)
+    }
+    if bank_details:
+        data["bank_details"] = bank_details
+    return JSONResponse(data, headers=NO_STORE)
 
 
 @router.get("")
@@ -172,9 +177,26 @@ def mandate_parties(invoice: Invoice) -> dict:
     }
 
 
+def saved_bank_details(db: Session, invoice: Invoice) -> dict | None:
+    record = db.query(BillingClient.iban_encrypted, BillingClient.bic).filter_by(
+        id=invoice.client_id, workspace_id=invoice.workspace_id,
+    ).one_or_none()
+    if record is None:
+        return None
+    iban = re.sub(r"\s+", "", decrypt_iban(record.iban_encrypted)).upper()
+    bic = re.sub(r"\s+", "", record.bic or "").upper()
+    details = {}
+    if valid_iban(iban):
+        details["iban"] = format_iban(iban)
+    if BIC_PATTERN.fullmatch(bic):
+        details["bic"] = bic
+    return details or None
+
+
 @router.post("/prepare")
 def prepare(
     invoice_id: int,
+    prefill_bank_details: bool = False,
     db: Session = Depends(get_db),
     workspace: Workspace = Depends(get_current_workspace),
 ):
@@ -190,7 +212,8 @@ def prepare(
         )
         db.add(mandate)
         db.commit()
-    return mandate_metadata(mandate)
+    bank_details = saved_bank_details(db, invoice) if prefill_bank_details and not mandate.signed_at else None
+    return mandate_metadata(mandate, bank_details=bank_details)
 
 
 def unsigned_mandate(db, invoice, workspace):
