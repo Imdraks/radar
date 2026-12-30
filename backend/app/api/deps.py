@@ -194,19 +194,26 @@ def require_feature(feature):
     return check
 
 
+def can_write_workspace(db: Session, user: User, workspace) -> bool:
+    from app.db.models.workspace import WorkspaceMember, WorkspaceRole
+
+    if workspace.owner_user_id == user.id:
+        return True
+    member = db.query(WorkspaceMember).filter_by(workspace_id=workspace.id, user_id=user.id).first()
+    return member is not None and member.role != WorkspaceRole.VIEWER
+
+
 async def require_workspace_write(
     request: Request,
     current_user: User = Depends(get_current_user),
     workspace=Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    from app.db.models.workspace import WorkspaceMember, WorkspaceRole
+    from app.db.models.workspace import WorkspaceMember
     if request.method in {"GET", "HEAD", "OPTIONS"}:
         return
-    if workspace.owner_user_id != current_user.id:
-        member = db.query(WorkspaceMember).filter_by(workspace_id=workspace.id, user_id=current_user.id).first()
-        if not member or member.role == WorkspaceRole.VIEWER:
-            raise HTTPException(status_code=403, detail="Workspace write permission required")
+    if not can_write_workspace(db, current_user, workspace):
+        raise HTTPException(status_code=403, detail="Workspace write permission required")
     if "application/json" in request.headers.get("content-type", ""):
         try:
             body = await request.json()

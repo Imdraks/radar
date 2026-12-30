@@ -25,7 +25,8 @@ async def fixture(route):
     elif path.endswith('/subscription/current'):
         data = {'workspace_id': 1, 'workspace_name': 'TEST Theme Workspace', 'plan': 'business',
                 'plan_display_name': 'Radar Business', 'enabled_packs': [], 'addons': [],
-                'max_seats': 3, 'current_seats': 1, 'available_features': [f.value for f in features]}
+                'max_seats': 3, 'current_seats': 1, 'can_write': True,
+                'available_features': [f.value for f in features]}
     elif path.endswith('/subscription/navigation'):
         data = {'sections': {section: [{'label': i.label, 'path': i.path, 'icon': i.icon,
                 'available': True, 'locked': False, 'admin_only': i.admin_only, 'context_links': []}

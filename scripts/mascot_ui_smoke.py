@@ -31,7 +31,7 @@ async def setup(browser, width, plan, admin, reduced='no-preference', welcome_se
         if path.endswith('/auth/me'):
             data = {'id':1,'email':'mascot@example.com','full_name':'TEST Mascot','is_active':True,'is_superuser':admin,'role':'admin' if admin else 'viewer','created_at':'2026-01-01T00:00:00'}
         elif path.endswith('/subscription/current'):
-            data = {'workspace_id':1,'workspace_name':'TEST — Studio Radar','plan':plan,'plan_display_name':'Radar '+plan.title(),'available_features':[f.value for f in features], 'max_seats':3,'current_seats':1,'addons':[],'enabled_packs':[]}
+            data = {'workspace_id':1,'workspace_name':'TEST — Studio Radar','plan':plan,'plan_display_name':'Radar '+plan.title(),'available_features':[f.value for f in features], 'max_seats':3,'current_seats':1,'can_write':admin,'addons':[],'enabled_packs':[]}
         elif path.endswith('/subscription/navigation'):
             data = {'sections':{section:[{'label':item.label,'path':item.path,'icon':item.icon,'available':True,'locked':False,'admin_only':item.admin_only,'context_links':[{'label':child.label,'path':child.path,'icon':child.icon} for child in item.context_links if (not child.feature or child.feature in features) and (not child.admin_only or admin)]} for item in items if (not item.feature or item.feature in features) and (not item.admin_only or admin)] for section,items in NAV_SECTIONS.items()}}
         else:

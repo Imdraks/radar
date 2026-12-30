@@ -24,6 +24,7 @@ import {
 import { RadarSpinner } from '@/components/ui/radar-loader';
 import Link from 'next/link';
 import { AppLayoutWithOnboarding, ProtectedRoute } from "@/components/layout";
+import { useWorkspaceWrite } from "@/store/subscriptionStore";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -75,6 +76,7 @@ export default function ProjectsPage() {
 }
 
 function ProjectsContent() {
+  const canWrite = useWorkspaceWrite();
   const { addToast } = useToast();
   const router = useRouter();
   const [projects, setProjects] = useState<Project[]>([]);
@@ -269,13 +271,15 @@ function ProjectsContent() {
           <h1 className="text-[28px] font-semibold tracking-tight text-foreground">Projets</h1>
           <p className="text-gray-600">{projects.length} projets</p>
         </div>
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
-        >
-          <Plus className="h-4 w-4" />
-          Nouveau projet
-        </button>
+        {canWrite && (
+          <button
+            onClick={() => setShowAddModal(true)}
+            className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
+          >
+            <Plus className="h-4 w-4" />
+            Nouveau projet
+          </button>
+        )}
       </div>
 
       {/* Filters */}
@@ -330,6 +334,7 @@ function ProjectsContent() {
                   <DropdownMenuTrigger asChild>
                     <button 
                       className="p-1 hover:bg-gray-100 rounded"
+                      aria-label={`Actions pour ${project.name}`}
                       onClick={(e) => e.stopPropagation()}
                     >
                       <MoreHorizontal className="h-4 w-4 text-gray-400" />
@@ -340,15 +345,19 @@ function ProjectsContent() {
                       <Eye className="h-4 w-4 mr-2" />
                       Voir détails
                     </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => handleEditProject(project)}>
-                      <Edit className="h-4 w-4 mr-2" />
-                      Modifier
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem className="text-red-600" onClick={() => handleDeleteProject(project)}>
-                      <Trash2 className="h-4 w-4 mr-2" />
-                      Supprimer
-                    </DropdownMenuItem>
+                    {canWrite && (
+                      <>
+                        <DropdownMenuItem onClick={() => handleEditProject(project)}>
+                          <Edit className="h-4 w-4 mr-2" />
+                          Modifier
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem className="text-red-600" onClick={() => handleDeleteProject(project)}>
+                          <Trash2 className="h-4 w-4 mr-2" />
+                          Supprimer
+                        </DropdownMenuItem>
+                      </>
+                    )}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
@@ -437,7 +446,7 @@ function ProjectsContent() {
       </div>
 
       {/* Add Project Modal */}
-      {showAddModal && (
+      {canWrite && showAddModal && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4">
             <div className="flex items-center justify-between p-4 border-b border-gray-200">
@@ -629,20 +638,22 @@ function ProjectsContent() {
                 )}
               </div>
             </div>
-            <div className="flex justify-end gap-3 p-4 border-t border-gray-200">
-              <button
-                onClick={() => { setShowViewModal(false); handleEditProject(selectedProject); }}
-                className="px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
-              >
-                Modifier
-              </button>
-            </div>
+            {canWrite && (
+              <div className="flex justify-end gap-3 p-4 border-t border-gray-200">
+                <button
+                  onClick={() => { setShowViewModal(false); handleEditProject(selectedProject); }}
+                  className="px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
+                >
+                  Modifier
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {/* Edit Project Modal */}
-      {showEditModal && selectedProject && (
+      {canWrite && showEditModal && selectedProject && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4">
             <div className="flex items-center justify-between p-4 border-b border-gray-200">

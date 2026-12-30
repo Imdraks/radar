@@ -39,6 +39,7 @@ async def main():
             made = []
             project_deliverables = []
             fail = True
+            can_write = True
 
             async def api(route):
                 nonlocal fail
@@ -51,6 +52,7 @@ async def main():
                     data = {
                         "workspace_id": 1,
                         "workspace_name": "TEST Workspace",
+                        "can_write": can_write,
                         "plan": "premium",
                         "plan_display_name": "Radar Premium",
                         "available_features": [
@@ -275,6 +277,19 @@ async def main():
             )
             await actions.click(trial=True)
 
+            can_write = False
+            await page.reload(wait_until="domcontentloaded")
+            await expect(page.get_by_text("Lecture seule", exact=True)).to_be_visible()
+            await expect(page.get_by_role("button", name="Livrable", exact=True)).to_have_count(0)
+            await expect(page.get_by_role("button", name="Créer un lien de validation")).to_have_count(0)
+            await page.get_by_label("Livrable", exact=True).select_option(label=name)
+            await expect(page.get_by_role("button", name="Actualiser les validations")).to_be_visible()
+            await page.get_by_role("tab", name="Livrables", exact=True).click()
+            await expect(page.get_by_role("link", name="Ouvrir", exact=True)).to_have_attribute(
+                "href", "https://example.com/affiche"
+            )
+            await expect(actions).to_have_count(0)
+
             await page.goto(
                 BASE + "/review#token=" + "x" * 43, wait_until="networkidle"
             )
@@ -293,7 +308,7 @@ async def main():
             assert not errors, errors
             await context.close()
             print(
-                f"PASS workflows {width}px: templates, event details, scoped search, deliverable creation and external review",
+                f"PASS workflows {width}px: templates, event details, scoped search, deliverable creation, read-only view and external review",
                 flush=True,
             )
         await browser.close()

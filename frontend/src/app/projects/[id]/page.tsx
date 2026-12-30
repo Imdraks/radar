@@ -77,6 +77,7 @@ import {
 import { ProductionConnections, productionConnectionsKey } from "@/components/production-tools";
 import { toast } from "sonner";
 import { AppLayoutWithOnboarding, ProtectedRoute } from "@/components/layout";
+import { useWorkspaceWrite } from "@/store/subscriptionStore";
 
 // ============================================================================
 // STATUS BADGES
@@ -115,6 +116,7 @@ const priorityConfig = {
 
 function ProjectHeader({
   project,
+  canWrite,
   onAddTask,
   onAddDeliverable,
   onOpenDrive,
@@ -123,6 +125,7 @@ function ProjectHeader({
   isCreatingBrief,
 }: {
   project: ProjectDetail;
+  canWrite: boolean;
   onAddTask: () => void;
   onAddDeliverable: () => void;
   onOpenDrive: () => void;
@@ -154,6 +157,7 @@ function ProjectHeader({
                 <span className="min-w-0 break-words text-gray-500">{project.client_name}</span>
               )}
               <Badge className={`${status.color} border`}>{status.label}</Badge>
+              {!canWrite && <Badge variant="outline">Lecture seule</Badge>}
               {project.is_urgent && (
                 <Badge className="bg-red-50 text-red-600 border border-red-200">
                   <AlertTriangle className="h-3 w-3 mr-1" />
@@ -166,36 +170,42 @@ function ProjectHeader({
 
         {/* Action buttons */}
         <div className="flex max-w-full flex-wrap items-center gap-2 xl:shrink-0">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={onAddTask}
-          >
-            <Plus className="h-4 w-4 mr-1" />
-            Tâche
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={onAddDeliverable}
-          >
-            <Plus className="h-4 w-4 mr-1" />
-            Livrable
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={onOpenDrive}
-            disabled={isCreatingDrive}
-          >
-            {isCreatingDrive ? (
-              <RadarSpinner className="h-4 w-4 mr-1 animate-spin" />
-            ) : (
-              <Folder className="h-4 w-4 mr-1" />
-            )}
-            {project.drive_folder_id ? "Drive" : "Créer Drive"}
-          </Button>
-          {!project.brief_doc_id && (
+          {canWrite && (
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={onAddTask}
+              >
+                <Plus className="h-4 w-4 mr-1" />
+                Tâche
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={onAddDeliverable}
+              >
+                <Plus className="h-4 w-4 mr-1" />
+                Livrable
+              </Button>
+            </>
+          )}
+          {(project.drive_folder_id || canWrite) && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={onOpenDrive}
+              disabled={isCreatingDrive}
+            >
+              {isCreatingDrive ? (
+                <RadarSpinner className="h-4 w-4 mr-1 animate-spin" />
+              ) : (
+                <Folder className="h-4 w-4 mr-1" />
+              )}
+              {project.drive_folder_id ? "Drive" : "Créer Drive"}
+            </Button>
+          )}
+          {canWrite && !project.brief_doc_id && (
             <Button
               size="sm"
               onClick={onCreateBrief}
@@ -254,15 +264,17 @@ function ProjectHeader({
             <>
               <div className="text-sm text-gray-500 mb-2">Aucun livrable défini</div>
               <Progress value={0} className="h-2 opacity-50" />
-              <Button
-                size="sm"
-                variant="outline"
-                className="mt-2 h-auto min-h-9 w-full whitespace-normal border-purple-300 text-xs text-purple-600 hover:bg-purple-50"
-                onClick={onAddDeliverable}
-              >
-                <Plus className="h-3 w-3 mr-1" />
-                Créer un livrable
-              </Button>
+              {canWrite && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="mt-2 h-auto min-h-9 w-full whitespace-normal border-purple-300 text-xs text-purple-600 hover:bg-purple-50"
+                  onClick={onAddDeliverable}
+                >
+                  <Plus className="h-3 w-3 mr-1" />
+                  Créer un livrable
+                </Button>
+              )}
             </>
           ) : (
             <>
@@ -384,8 +396,7 @@ function OverviewTab({
               </div>
             ) : (
               <div className="text-gray-400 italic">
-                Aucune action définie.{" "}
-                <button className="text-purple-500 hover:underline">Définir</button>
+                Aucune action définie.
               </div>
             )}
           </CardContent>
@@ -495,9 +506,11 @@ function OverviewTab({
 
 function DeliverablesTab({
   projectId,
+  canWrite,
   onAddDeliverable,
 }: {
   projectId: number;
+  canWrite: boolean;
   onAddDeliverable: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -559,23 +572,29 @@ function DeliverablesTab({
       <div className="text-center py-12">
         <FileText className="h-16 w-16 text-gray-300 mx-auto mb-4" />
         <h3 className="text-xl font-medium text-gray-900 mb-2">Aucun livrable</h3>
-        <p className="text-gray-500 mb-4">Créez votre premier livrable pour ce projet</p>
-        <Button onClick={onAddDeliverable} className="bg-purple-600 hover:bg-purple-700">
-          <Plus className="h-4 w-4 mr-2" />
-          Créer un livrable
-        </Button>
+        {canWrite && (
+          <>
+            <p className="text-gray-500 mb-4">Créez votre premier livrable pour ce projet</p>
+            <Button onClick={onAddDeliverable} className="bg-purple-600 hover:bg-purple-700">
+              <Plus className="h-4 w-4 mr-2" />
+              Créer un livrable
+            </Button>
+          </>
+        )}
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
-        <Button onClick={onAddDeliverable} size="sm" className="bg-purple-600 hover:bg-purple-700">
-          <Plus className="h-4 w-4 mr-2" />
-          Ajouter
-        </Button>
-      </div>
+      {canWrite && (
+        <div className="flex justify-end">
+          <Button onClick={onAddDeliverable} size="sm" className="bg-purple-600 hover:bg-purple-700">
+            <Plus className="h-4 w-4 mr-2" />
+            Ajouter
+          </Button>
+        </div>
+      )}
 
       <div className="bg-white border border-gray-200 rounded-xl overflow-hidden shadow-sm">
         <table aria-label="Livrables du projet" role="table" className="block w-full md:table">
@@ -586,7 +605,7 @@ function DeliverablesTab({
               <th scope="col" className="text-left p-4 text-gray-600 font-medium">Statut</th>
               <th scope="col" className="text-left p-4 text-gray-600 font-medium">Date limite</th>
               <th scope="col" className="text-left p-4 text-gray-600 font-medium">Lien</th>
-              <th scope="col" className="text-right p-4 text-gray-600 font-medium">Actions</th>
+              {canWrite && <th scope="col" className="text-right p-4 text-gray-600 font-medium">Actions</th>}
             </tr>
           </thead>
           <tbody role="rowgroup" className="block md:table-row-group">
@@ -634,47 +653,49 @@ function DeliverablesTab({
                       <span className="text-gray-400">-</span>
                     )}
                   </td>
-                  <td role="cell" className="col-span-2 md:p-4 md:text-right">
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      {d.status === "draft" && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => requestValidationMutation.mutate(d.id)}
-                          className="border-yellow-500 text-yellow-600 hover:bg-yellow-50"
-                        >
-                          <Send className="h-3 w-3 mr-1" />
-                          Validation
-                        </Button>
-                      )}
-                      {d.status === "to_review" && (
-                        <Button
-                          size="sm"
-                          onClick={() => approveMutation.mutate(d.id)}
-                          className="bg-green-600 hover:bg-green-700"
-                        >
-                          <Check className="h-3 w-3 mr-1" />
-                          Valider
-                        </Button>
-                      )}
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="sm" aria-label={`Actions pour ${d.name}`}>
-                            <MoreHorizontal className="h-4 w-4" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem
-                            className="text-red-500"
-                            onClick={() => deleteMutation.mutate(d.id)}
+                  {canWrite && (
+                    <td role="cell" className="col-span-2 md:p-4 md:text-right">
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {d.status === "draft" && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => requestValidationMutation.mutate(d.id)}
+                            className="border-yellow-500 text-yellow-600 hover:bg-yellow-50"
                           >
-                            <Trash2 className="h-4 w-4 mr-2" />
-                            Supprimer
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                  </td>
+                            <Send className="h-3 w-3 mr-1" />
+                            Validation
+                          </Button>
+                        )}
+                        {d.status === "to_review" && (
+                          <Button
+                            size="sm"
+                            onClick={() => approveMutation.mutate(d.id)}
+                            className="bg-green-600 hover:bg-green-700"
+                          >
+                            <Check className="h-3 w-3 mr-1" />
+                            Valider
+                          </Button>
+                        )}
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button variant="ghost" size="sm" aria-label={`Actions pour ${d.name}`}>
+                              <MoreHorizontal className="h-4 w-4" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem
+                              className="text-red-500"
+                              onClick={() => deleteMutation.mutate(d.id)}
+                            >
+                              <Trash2 className="h-4 w-4 mr-2" />
+                              Supprimer
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </td>
+                  )}
                 </tr>
               );
             })}
@@ -691,9 +712,11 @@ function DeliverablesTab({
 
 function ProductionTab({
   projectId,
+  canWrite,
   onAddTask,
 }: {
   projectId: number;
+  canWrite: boolean;
   onAddTask: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -750,12 +773,14 @@ function ProductionTab({
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
-        <Button onClick={onAddTask} size="sm" className="bg-purple-600 hover:bg-purple-700">
-          <Plus className="h-4 w-4 mr-2" />
-          Ajouter
-        </Button>
-      </div>
+      {canWrite && (
+        <div className="flex justify-end">
+          <Button onClick={onAddTask} size="sm" className="bg-purple-600 hover:bg-purple-700">
+            <Plus className="h-4 w-4 mr-2" />
+            Ajouter
+          </Button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {columns.map((column) => {
@@ -804,45 +829,47 @@ function ProductionTab({
                         </div>
                       </div>
 
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-8 w-8 shrink-0 p-0"
-                            aria-label={`Actions pour ${task.title}`}
-                          >
-                            <MoreHorizontal className="h-4 w-4" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          {column.id !== "todo" && (
-                            <DropdownMenuItem onClick={() => moveTask(task.id, "todo")}>
-                              <Play className="h-4 w-4 mr-2" />
-                              À faire
+                      {canWrite && (
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-8 w-8 shrink-0 p-0"
+                              aria-label={`Actions pour ${task.title}`}
+                            >
+                              <MoreHorizontal className="h-4 w-4" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            {column.id !== "todo" && (
+                              <DropdownMenuItem onClick={() => moveTask(task.id, "todo")}>
+                                <Play className="h-4 w-4 mr-2" />
+                                À faire
+                              </DropdownMenuItem>
+                            )}
+                            {column.id !== "doing" && (
+                              <DropdownMenuItem onClick={() => moveTask(task.id, "doing")}>
+                                <Pause className="h-4 w-4 mr-2" />
+                                En cours
+                              </DropdownMenuItem>
+                            )}
+                            {column.id !== "done" && (
+                              <DropdownMenuItem onClick={() => moveTask(task.id, "done")}>
+                                <Check className="h-4 w-4 mr-2" />
+                                Terminé
+                              </DropdownMenuItem>
+                            )}
+                            <DropdownMenuItem
+                              className="text-red-500"
+                              onClick={() => deleteMutation.mutate(task.id)}
+                            >
+                              <Trash2 className="h-4 w-4 mr-2" />
+                              Supprimer
                             </DropdownMenuItem>
-                          )}
-                          {column.id !== "doing" && (
-                            <DropdownMenuItem onClick={() => moveTask(task.id, "doing")}>
-                              <Pause className="h-4 w-4 mr-2" />
-                              En cours
-                            </DropdownMenuItem>
-                          )}
-                          {column.id !== "done" && (
-                            <DropdownMenuItem onClick={() => moveTask(task.id, "done")}>
-                              <Check className="h-4 w-4 mr-2" />
-                              Terminé
-                            </DropdownMenuItem>
-                          )}
-                          <DropdownMenuItem
-                            className="text-red-500"
-                            onClick={() => deleteMutation.mutate(task.id)}
-                          >
-                            <Trash2 className="h-4 w-4 mr-2" />
-                            Supprimer
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -987,6 +1014,7 @@ function AssetsTab({
 // ============================================================================
 
 export default function ProjectDetailPage() {
+  const canWrite = useWorkspaceWrite();
   const params = useParams();
   const projectId = parseInt(params.id as string, 10);
   const queryClient = useQueryClient();
@@ -1019,7 +1047,7 @@ export default function ProjectDetailPage() {
   const { data: driveFolders } = useQuery({
     queryKey: ["project-drive-folders", projectId],
     queryFn: () => projectDriveApi.getDriveFolders(projectId),
-    enabled: !isNaN(projectId) && mounted && showAddDeliverable,
+    enabled: !isNaN(projectId) && mounted && canWrite && showAddDeliverable,
   });
 
   const createTaskMutation = useMutation({
@@ -1101,7 +1129,7 @@ export default function ProjectDetailPage() {
     
     if (project?.drive_folder_id) {
       window.open(`https://drive.google.com/drive/folders/${project.drive_folder_id}`, "_blank");
-    } else {
+    } else if (canWrite) {
       // Create Drive folder
       setIsCreatingDrive(true);
       try {
@@ -1120,11 +1148,11 @@ export default function ProjectDetailPage() {
         setIsCreatingDrive(false);
       }
     }
-  }, [project, projectId, queryClient, isCreatingDrive]);
+  }, [project, projectId, queryClient, isCreatingDrive, canWrite]);
 
   const createBrief = useCallback(async () => {
     // Prevent multiple clicks
-    if (isCreatingBrief) return;
+    if (!canWrite || isCreatingBrief) return;
     
     if (project?.brief_doc_id) {
       window.open(`https://docs.google.com/document/d/${project.brief_doc_id}`, "_blank");
@@ -1146,7 +1174,7 @@ export default function ProjectDetailPage() {
     } finally {
       setIsCreatingBrief(false);
     }
-  }, [project, projectId, queryClient, isCreatingBrief]);
+  }, [project, projectId, queryClient, isCreatingBrief, canWrite]);
 
   if (!mounted || isLoading) {
     return (
@@ -1184,6 +1212,7 @@ export default function ProjectDetailPage() {
             {/* Header */}
             <ProjectHeader
               project={project}
+              canWrite={canWrite}
               onAddTask={() => setShowAddTask(true)}
               onAddDeliverable={() => setShowAddDeliverable(true)}
               onOpenDrive={openDrive}
@@ -1192,7 +1221,7 @@ export default function ProjectDetailPage() {
               isCreatingBrief={isCreatingBrief}
             />
 
-            <ProductionConnections projectId={project.id} />
+            <ProductionConnections projectId={project.id} canWrite={canWrite} />
 
             {/* Tabs */}
             <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
@@ -1216,11 +1245,11 @@ export default function ProjectDetailPage() {
               </TabsContent>
 
               <TabsContent value="deliverables">
-                <DeliverablesTab projectId={projectId} onAddDeliverable={() => setShowAddDeliverable(true)} />
+                <DeliverablesTab projectId={projectId} canWrite={canWrite} onAddDeliverable={() => setShowAddDeliverable(true)} />
               </TabsContent>
 
               <TabsContent value="production">
-                <ProductionTab projectId={projectId} onAddTask={() => setShowAddTask(true)} />
+                <ProductionTab projectId={projectId} canWrite={canWrite} onAddTask={() => setShowAddTask(true)} />
               </TabsContent>
 
               <TabsContent value="assets">
@@ -1230,7 +1259,7 @@ export default function ProjectDetailPage() {
           </div>
 
           {/* Add Task Dialog */}
-          <Dialog open={showAddTask} onOpenChange={setShowAddTask}>
+          <Dialog open={canWrite && showAddTask} onOpenChange={setShowAddTask}>
             <DialogContent>
               <DialogHeader>
                 <DialogTitle>Nouvelle tâche</DialogTitle>
@@ -1299,7 +1328,7 @@ export default function ProjectDetailPage() {
       </Dialog>
 
           {/* Add Deliverable Dialog */}
-          <Dialog open={showAddDeliverable} onOpenChange={(open) => {
+          <Dialog open={canWrite && showAddDeliverable} onOpenChange={(open) => {
             setShowAddDeliverable(open);
             if (!open) {
               setSelectedFile(null);
