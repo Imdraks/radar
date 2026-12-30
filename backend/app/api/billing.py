@@ -1059,10 +1059,8 @@ def render_quote_pdf(quote: Quote, workspace: Workspace, *, invariant: bool = Fa
     elements = []
     
     # Colors
-    PRIMARY_COLOR = colors.HexColor('#0EA5E9')  # Bleu turquoise
-    ACCENT_COLOR = colors.HexColor('#F97316')   # Orange
-    GRAY_TEXT = colors.HexColor('#6B7280')
-    DARK_TEXT = colors.HexColor('#1F2937')
+    GRAY_TEXT = colors.HexColor('#4B4B4B')
+    DARK_TEXT = colors.black
     LIGHT_BG = colors.HexColor('#F9FAFB')
     BORDER_COLOR = colors.HexColor('#E5E7EB')
     
@@ -1085,7 +1083,7 @@ def render_quote_pdf(quote: Quote, workspace: Workspace, *, invariant: bool = Fa
     )
     section_title_style = ParagraphStyle(
         'SectionTitle', parent=styles['Normal'],
-        fontSize=13, fontName='Helvetica-Bold', textColor=PRIMARY_COLOR
+        fontSize=13, fontName='Helvetica-Bold', textColor=DARK_TEXT
     )
     ref_style = ParagraphStyle(
         'RefStyle', parent=styles['Normal'],
@@ -1287,7 +1285,6 @@ def render_quote_pdf(quote: Quote, workspace: Workspace, *, invariant: bool = Fa
     elements.append(Spacer(1, 3*mm))
     
     # ========== ITEMS TABLE ==========
-    # Header style with teal background
     items_header = ["N°", "ARTICLE", "QUANTITÉ", "PRIX UNITÉ HT", "TVA", "MONTANT HT", "MONTANT TTC"]
     table_data = [items_header]
     
@@ -1312,7 +1309,7 @@ def render_quote_pdf(quote: Quote, workspace: Workspace, *, invariant: bool = Fa
     # Style the table
     table_style = [
         # Header
-        ('BACKGROUND', (0, 0), (-1, 0), PRIMARY_COLOR),
+        ('BACKGROUND', (0, 0), (-1, 0), DARK_TEXT),
         ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
         ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
         ('FONTSIZE', (0, 0), (-1, 0), 7),
@@ -1808,19 +1805,16 @@ def render_invoice_pdf(invoice: Invoice, workspace: Workspace, *, invariant: boo
     elements = []
 
     # Colors
-    PRIMARY_COLOR = colors.HexColor('#7C3AED')  # Purple (Radar)
-    ACCENT_COLOR = colors.HexColor('#F97316')
-    GRAY_TEXT = colors.HexColor('#6B7280')
-    DARK_TEXT = colors.HexColor('#1F2937')
+    GRAY_TEXT = colors.HexColor('#4B4B4B')
+    DARK_TEXT = colors.black
     LIGHT_BG = colors.HexColor('#F9FAFB')
     BORDER_COLOR = colors.HexColor('#E5E7EB')
-    GREEN_COLOR = colors.HexColor('#059669')
 
     # Styles
     company_info_style = ParagraphStyle('CompanyInfo', parent=styles['Normal'], fontSize=8, textColor=GRAY_TEXT, leading=11)
     total_big_style = ParagraphStyle('TotalBig', parent=styles['Normal'], fontSize=20, fontName='Helvetica-Bold', textColor=DARK_TEXT, alignment=TA_RIGHT)
     total_label_style = ParagraphStyle('TotalLabel', parent=styles['Normal'], fontSize=9, textColor=GRAY_TEXT, alignment=TA_RIGHT)
-    section_title_style = ParagraphStyle('SectionTitle', parent=styles['Normal'], fontSize=13, fontName='Helvetica-Bold', textColor=PRIMARY_COLOR)
+    section_title_style = ParagraphStyle('SectionTitle', parent=styles['Normal'], fontSize=13, fontName='Helvetica-Bold', textColor=DARK_TEXT)
     ref_style = ParagraphStyle('RefStyle', parent=styles['Normal'], fontSize=10, textColor=GRAY_TEXT, alignment=TA_RIGHT)
     address_title_style = ParagraphStyle('AddressTitle', parent=styles['Normal'], fontSize=8, textColor=GRAY_TEXT)
     address_style = ParagraphStyle('Address', parent=styles['Normal'], fontSize=9, textColor=DARK_TEXT, fontName='Helvetica-Bold', leading=12)
@@ -1949,7 +1943,7 @@ def render_invoice_pdf(invoice: Invoice, workspace: Workspace, *, invariant: boo
     dates_data = [[
         [Paragraph("Date de facture", date_label_style), Paragraph(issue_date_str, date_value_style)],
         [Paragraph("Date d'échéance", date_label_style), Paragraph(due_date_str, date_value_style)],
-        [Paragraph("Conditions de règlement", date_label_style), Paragraph(escape(terms_str), date_value_style)],
+        [Paragraph("Conditions de règlement", date_label_style), Paragraph(escape(terms_str).replace('\n', '<br/>'), date_value_style)],
         [Paragraph("Statut", date_label_style), Paragraph(invoice.status.value.upper(), date_value_style)],
     ]]
     dates_table = Table(dates_data, colWidths=[45*mm, 45*mm, 45*mm, 40*mm])
@@ -1982,7 +1976,7 @@ def render_invoice_pdf(invoice: Invoice, workspace: Workspace, *, invariant: boo
 
     items_table = Table(table_data, colWidths=[10*mm, 55*mm, 22*mm, 28*mm, 15*mm, 25*mm, 25*mm])
     table_style = [
-        ('BACKGROUND', (0, 0), (-1, 0), PRIMARY_COLOR),
+        ('BACKGROUND', (0, 0), (-1, 0), DARK_TEXT),
         ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
         ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
         ('FONTSIZE', (0, 0), (-1, 0), 7),
@@ -2038,7 +2032,7 @@ def render_invoice_pdf(invoice: Invoice, workspace: Workspace, *, invariant: boo
 
     if iban:
         payment_data = [[
-            Paragraph("<b>Paiement souhaité par virement bancaire</b>", ParagraphStyle('PayTitle', fontSize=9, fontName='Helvetica-Bold')),
+            Paragraph("Coordonnées bancaires", ParagraphStyle('PayTitle', fontSize=9, fontName='Helvetica-Bold')),
         ], [
             Paragraph(f"Nom associé au compte: <b>{escape(account_name)}</b><br/>IBAN: <b>{escape(iban)}</b>", ParagraphStyle('PayDetails', fontSize=8, textColor=GRAY_TEXT)),
         ]]

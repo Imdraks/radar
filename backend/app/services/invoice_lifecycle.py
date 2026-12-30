@@ -9,6 +9,7 @@ from app.services.billing_numbers import next_reference
 import re
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
+from app.db.models.agency import Client as CRMClient
 from app.db.models.billing import Invoice, InvoiceStatus, BillingClient
 from app.db.models.workspace import Workspace
 
@@ -84,6 +85,10 @@ def require_draft(invoice):
         )
 
 
+def compact_registration_number(value: str | None) -> str:
+    return re.sub(r"\s+", "", value or "")
+
+
 def issue(db, invoice, user_id, email=None):
     if invoice.status == InvoiceStatus.SENT:
         return  # Idempotent; never recreate the original snapshot.
@@ -106,16 +111,19 @@ def issue(db, invoice, user_id, email=None):
         "legal_country",
     )
     missing = [field for field in required if not getattr(workspace, field, None)]
-    if workspace and (workspace.legal_country or "").lower() in {"france", "fr"}:
-        if not re.fullmatch(r"\d{14}", workspace.siret or ""):
-            missing.append("siret (14 chiffres)")
+    emitter_registration = getattr(workspace, "siret", None)
+    if workspace and (workspace.legal_country or "").strip().lower() in {"france", "fr"}:
+        emitter_registration = compact_registration_number(emitter_registration)
+        if not re.fullmatch(r"\d{14}", emitter_registration):
+            missing.append("siret")
         if not str(workspace.forme_juridique or "").strip():
             missing.append("forme juridique déclarée de l’émetteur")
         declared_form = str(workspace.forme_juridique or "").strip().upper()
         if declared_form in {"SAS", "SASU", "SARL", "EURL", "SA", "SCA", "SNC"} and not str(workspace.capital_social or "").strip():
             missing.append("capital social déclaré de l’émetteur")
         if not workspace.tva_franchise and not workspace.vat_number:
-            missing.append("vat_number ou franchise TVA")
+            missing.append("vat_number_or_exemption")
+    client_registration = client.siret if client else None
     if client is None:
         missing.append("client")
     else:
@@ -148,12 +156,16 @@ def issue(db, invoice, user_id, email=None):
             "legal_interest_times_3",
         }:
             missing.append("late_payment_basis")
-        if (
-            client
-            and (client.country or "").lower() in {"france", "fr"}
-            and not re.fullmatch(r"\d{9}|\d{14}", client.siret or "")
-        ):
-            missing.append("client.siren_ou_siret")
+        if client and (client.country or "").strip().lower() in {"france", "fr"}:
+            client_registration = compact_registration_number(client_registration)
+            if not client_registration and client.crm_client_id:
+                # Older billing records may lack the identifier already recorded in the CRM.
+                linked_registration = db.query(CRMClient.siret).filter_by(
+                    id=client.crm_client_id, workspace_id=invoice.workspace_id
+                ).scalar()
+                client_registration = compact_registration_number(linked_registration)
+            if not re.fullmatch(r"\d{9}|\d{14}", client_registration):
+                missing.append("client.siren_ou_siret")
     if not invoice.items:
         missing.append("lignes")
     labels = {
@@ -162,6 +174,8 @@ def issue(db, invoice, user_id, email=None):
         "legal_city": "ville de l’émetteur",
         "legal_postal_code": "code postal de l’émetteur",
         "legal_country": "pays de l’émetteur",
+        "siret": "SIRET de l’émetteur (14 chiffres)",
+        "vat_number_or_exemption": "numéro de TVA ou franchise de l’émetteur",
         "service_date": "date de prestation",
         "customer_type": "type de client",
         "early_payment_terms": "conditions d’escompte",
@@ -192,11 +206,15 @@ def issue(db, invoice, user_id, email=None):
     invoice.reference = next_reference(
         db, invoice.workspace_id, "FAC", document_date=issued_date
     )
+    emitter_snapshot = {field: getattr(workspace, field, None) for field in EMITTER_FIELDS}
+    client_snapshot = {field: getattr(client, field, None) for field in CLIENT_FIELDS}
+    emitter_snapshot["siret"] = emitter_registration
+    client_snapshot["siret"] = client_registration
     invoice.issued_snapshot = {
         "version": 2,
         "billing_timezone": billing_zone,
-        "emitter": {f: getattr(workspace, f, None) for f in EMITTER_FIELDS},
-        "client": {f: getattr(client, f, None) for f in CLIENT_FIELDS},
+        "emitter": emitter_snapshot,
+        "client": client_snapshot,
     }
     invoice.issued_at = issued_at
     invoice.sent_at = invoice.issued_at

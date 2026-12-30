@@ -109,6 +109,12 @@ interface WorkspaceDetail {
   tva_franchise: boolean | null;
 }
 
+export type WorkspaceCompanyInfo = Pick<WorkspaceDetail,
+  "id" | "legal_name" | "legal_address" | "legal_city" | "legal_postal_code" |
+  "legal_country" | "legal_phone" | "legal_email" | "siret" | "vat_number" |
+  "forme_juridique" | "capital_social" | "rcs_city" | "tva_franchise"
+>;
+
 interface InviteEmail {
   id: number;
   workspace_id: number;
@@ -347,12 +353,12 @@ function InfoBlock({ label, value }: { label: string; value: string }) {
 // COMPANY INFO SECTION
 // ============================================================================
 
-function CompanyInfoSection({
+export function CompanyInfoSection({
   workspace,
   isAdmin,
   onUpdated,
 }: {
-  workspace: WorkspaceDetail;
+  workspace: WorkspaceCompanyInfo;
   isAdmin: boolean;
   onUpdated: () => void;
 }) {
@@ -373,6 +379,7 @@ function CompanyInfoSection({
   });
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [saveError, setSaveError] = useState(false);
 
   // SIRET lookup
   const [siretSearch, setSiretSearch] = useState("");
@@ -451,14 +458,17 @@ function CompanyInfoSection({
   };
 
   const handleSave = async () => {
+    if (!isAdmin || saving) return;
     setSaving(true);
+    setSaveError(false);
+    setSuccess(false);
     try {
-      await api.patch(`/workspaces/${workspace.id}`, form);
+      await api.patch(`/workspaces/${workspace.id}`, form, { params: { workspace_id: workspace.id } });
       setSuccess(true);
       onUpdated();
       setTimeout(() => setSuccess(false), 2000);
-    } catch (err) {
-      console.error(err);
+    } catch {
+      setSaveError(true);
     } finally {
       setSaving(false);
     }
@@ -720,8 +730,9 @@ function CompanyInfoSection({
               Enregistrer
             </Button>
             {success && (
-              <p className="text-xs text-emerald-600">✓ Informations enregistrées</p>
+              <p role="status" className="text-xs text-emerald-600">Informations enregistrées</p>
             )}
+            {saveError && <p role="alert" className="text-sm text-red-600">L’enregistrement a échoué. Vérifiez les informations et réessayez.</p>}
           </div>
         )}
       </CardContent>

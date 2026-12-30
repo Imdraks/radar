@@ -13,6 +13,7 @@ from pypdf import PdfReader
 from redis.exceptions import RedisError
 from sqlalchemy import text
 
+from app.db.models.agency import Client as CRMClient
 from app.db.models.billing import BillingClient, Invoice, Quote
 
 
@@ -137,6 +138,54 @@ def test_quote_invoice_payment_lifecycle_and_tenant_isolation(
 
 def test_platform_user_management_is_not_an_agency_permission(client, actors, headers):
     assert client.get("/api/v1/users", headers=headers()).status_code == 403
+
+
+@pytest.mark.parametrize("source", ["formatted", "linked", "other_workspace", "invalid", "issuer_missing"])
+def test_invoice_issuance_uses_the_customer_registration_number(
+    client, db_session, actors, headers, source
+):
+    workspace, other_workspace = actors[1]
+    workspace.plan = "business"
+    db_session.commit()
+    created = client.post(
+        "/api/v1/billing/invoices",
+        headers=headers(),
+        json={"title": "Production", "items": [{"description": "Captation", "quantity": 1, "unit_price": 100}]},
+    )
+    assert created.status_code == 200
+    invoice_id = created.json()["id"]
+    customer = ready_to_issue(db_session, workspace, invoice_id)
+    if source in {"formatted", "issuer_missing"}:
+        workspace.siret = "123 456 789 01234"
+        customer.siret = "987\u00a0654 321"
+        if source == "issuer_missing":
+            workspace.legal_name = None
+    else:
+        crm = CRMClient(
+            name="TEST CRM customer",
+            workspace_id=other_workspace.id if source == "other_workspace" else workspace.id,
+            siret="987 654 321",
+        )
+        db_session.add(crm)
+        db_session.flush()
+        customer.crm_client_id = crm.id
+        customer.siret = "invalide" if source == "invalid" else None
+    db_session.commit()
+
+    sent = client.post(f"/api/v1/billing/invoices/{invoice_id}/send", headers=headers())
+    invoice = db_session.get(Invoice, invoice_id)
+    if source in {"other_workspace", "invalid", "issuer_missing"}:
+        assert sent.status_code == 422
+        detail = sent.json()["detail"]
+        if source == "issuer_missing":
+            assert detail == "Émission impossible : compléter nom légal de l’émetteur"
+        else:
+            assert "SIREN ou SIRET du client professionnel" in detail
+        assert invoice.issued_snapshot is None
+    else:
+        assert sent.status_code == 200, sent.text
+        assert invoice.issued_snapshot["client"]["siret"] == "987654321"
+        assert invoice.issued_snapshot["emitter"]["siret"] == "12345678901234"
 
 
 @pytest.mark.parametrize("document_type", ["quotes", "invoices"])

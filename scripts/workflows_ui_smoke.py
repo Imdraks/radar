@@ -88,6 +88,15 @@ async def check_billing_editor(page, width):
         await expect(edited).to_be_visible()
         if path == "factures":
             await expect(page.get_by_text(CUSTOM_PAYMENT_TERMS, exact=True)).to_be_visible()
+            await page.get_by_role("link", name="Informations de l’émetteur", exact=True).click()
+            await expect(page.get_by_role("tab", name="Facturation", exact=True)).to_have_attribute("aria-selected", "true")
+            await page.get_by_label("Raison sociale", exact=True).fill("TEST Émetteur")
+            await page.get_by_label("SIRET", exact=True).fill("123 456 789 01234")
+            await page.get_by_role("button", name="Enregistrer", exact=True).click()
+            await expect(page.get_by_role("status").filter(has_text="Informations enregistrées")).to_be_visible()
+            await page.reload(wait_until="domcontentloaded")
+            await expect(page.get_by_label("Raison sociale", exact=True)).to_have_value("TEST Émetteur")
+            await expect(page.get_by_label("SIRET", exact=True)).to_have_value("123 456 789 01234")
         if width == 390 and path == "devis":
             await page.get_by_role("link", name="Faire signer", exact=True).click()
             await page.wait_for_url("**/devis/31/signature")
@@ -151,6 +160,7 @@ async def main():
             deadline_pages = []
             fail = True
             can_write = True
+            workspace_fixture = {"id": 1, "name": "TEST Workspace", "owner_user_id": USER["id"], "members": []}
             billing_documents = {
                 kind: {
                     "id": 31,
@@ -458,7 +468,14 @@ async def main():
                         "jobs": [],
                     }
                 elif path == "/api/v1/workspaces/1":
-                    data = {"id": 1, "name": "TEST Workspace", "owner_user_id": USER["id"], "members": []}
+                    if route.request.method == "PATCH":
+                        assert parse_qs(url.query) == {"workspace_id": ["1"]}
+                        payload = route.request.post_data_json
+                        assert payload["legal_name"] == "TEST Émetteur"
+                        assert payload["siret"] == "123 456 789 01234"
+                        assert "name" not in payload
+                        workspace_fixture.update(payload)
+                    data = workspace_fixture
                 elif path == "/api/v1/calendar/google/disconnect":
                     assert route.request.method == "DELETE"
                     disconnect_attempts += 1
