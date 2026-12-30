@@ -8,15 +8,17 @@ import { useDebounce } from "@/lib/performance";
 import { searchProjectDirectory, type ProjectDirectoryEntry } from "@/lib/project-directory";
 
 interface ProjectPickerProps {
+  id: string;
   workspaceId: number;
   value: ProjectDirectoryEntry | null;
   onChange: (project: ProjectDirectoryEntry | null) => void;
+  optional?: boolean;
   disabled?: boolean;
 }
 
 const pageSize = 20;
 
-export function ProjectPicker({ workspaceId, value, onChange, disabled }: ProjectPickerProps) {
+export function ProjectPicker({ id, workspaceId, value, onChange, optional = false, disabled }: ProjectPickerProps) {
   const [term, setTerm] = useState("");
   const [page, setPage] = useState(0);
   const search = useDebounce(term.trim());
@@ -35,9 +37,9 @@ export function ProjectPicker({ workspaceId, value, onChange, disabled }: Projec
 
   return (
     <div className="space-y-2">
-      <label htmlFor="deliverable-project-search" className="block text-sm font-medium">Rechercher un projet</label>
+      <label htmlFor={`${id}-search`} className="block text-sm font-medium">Rechercher un projet</label>
       <Input
-        id="deliverable-project-search"
+        id={`${id}-search`}
         type="search"
         value={term}
         maxLength={255}
@@ -50,16 +52,16 @@ export function ProjectPicker({ workspaceId, value, onChange, disabled }: Projec
           setPage(0);
         }}
       />
-      <label htmlFor="deliverable-project" className="block text-sm font-medium">Projet *</label>
+      <label htmlFor={id} className="block text-sm font-medium">{optional ? 'Projet (facultatif)' : 'Projet *'}</label>
       <select
-        id="deliverable-project"
+        id={id}
         className="w-full rounded-lg border bg-background px-3 py-2"
         value={value?.id ?? ""}
-        required
+        required={!optional}
         disabled={disabled}
         onChange={event => onChange(options.find(project => String(project.id) === event.target.value) ?? null)}
       >
-        <option value="" disabled>Sélectionner un projet</option>
+        <option value="" disabled={!optional}>{optional ? 'Aucun projet' : 'Sélectionner un projet'}</option>
         {options.map(project => (
           <option key={project.id} value={project.id}>
             {project.client_name ? `${project.name} · ${project.client_name}` : project.name}
