@@ -3,7 +3,7 @@ Billing API endpoints for quotes (devis) and invoices (factures)
 Part of the Radar Business subscription
 """
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, List
 import uuid
 import logging
@@ -30,7 +30,7 @@ from app.schemas.billing import (
     QuoteCreate, QuoteUpdate, QuoteResponse, QuoteListResponse,
     InvoiceCreate, InvoiceUpdate, InvoiceResponse, InvoiceListResponse,
     InvoicePaymentUpdate, QuoteToInvoiceCreate, BillingDashboard,
-    QuoteItemCreate, InvoiceItemCreate
+    QuoteItemCreate, QuoteItemEdit, InvoiceItemCreate, InvoiceItemEdit
 )
 from app.core.encryption import encrypt_iban, decrypt_iban, mask_iban
 
@@ -142,6 +142,44 @@ def calculate_invoice_totals(invoice: Invoice):
     invoice.discount_amount = discount_amount
     invoice.tax_amount = tax_amount
     invoice.total = total
+
+
+def locked_quote(db: Session, quote_id: int, workspace_id: int) -> Quote:
+    quote = db.query(Quote).filter_by(id=quote_id, workspace_id=workspace_id).with_for_update().first()
+    if quote is None:
+        raise HTTPException(404, "Devis non trouvé")
+    return quote
+
+
+def check_document_revision(document: Quote | Invoice, expected: datetime | None) -> None:
+    if expected is not None and document.updated_at != expected:
+        raise HTTPException(409, "Ce document a changé. Rechargez-le avant de réappliquer vos modifications.")
+
+
+def replace_billing_items(
+    document: Quote | Invoice,
+    item_type: type[QuoteItem] | type[InvoiceItem],
+    entries: list[QuoteItemEdit] | list[InvoiceItemEdit],
+) -> None:
+    existing = {item.id: item for item in document.items}
+    referenced_ids = [entry.id for entry in entries if entry.id is not None]
+    if len(referenced_ids) != len(set(referenced_ids)):
+        raise HTTPException(422, "Une ligne figure plusieurs fois dans le document.")
+    if not set(referenced_ids) <= existing.keys():
+        raise HTTPException(422, "Une ligne n'appartient pas à ce document.")
+
+    updated = []
+    for position, entry in enumerate(entries):
+        item = existing[entry.id] if entry.id is not None else item_type()
+        item.position = position
+        item.description = entry.description
+        item.quantity = entry.quantity
+        item.unit = entry.unit
+        item.unit_price = entry.unit_price
+        item.line_total = (entry.quantity * entry.unit_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        updated.append(item)
+    document.items = updated
+    document.updated_at = datetime.utcnow()
 
 
 # ============ Emitter (Workspace Billing Info) Endpoints ============
@@ -599,18 +637,16 @@ async def update_quote(
     workspace_id: int = Depends(get_current_workspace_id)
 ):
     """Update a quote"""
-    quote = db.query(Quote).filter(
-        Quote.id == quote_id,
-        Quote.workspace_id == workspace_id
-    ).first()
-    
-    if not quote:
-        raise HTTPException(status_code=404, detail="Devis non trouvé")
+    quote = locked_quote(db, quote_id, workspace_id)
     
     if quote.status == QuoteStatus.INVOICED:
         raise HTTPException(status_code=400, detail="Impossible de modifier un devis déjà facturé")
     
-    update_data = quote_in.model_dump(exclude_unset=True)
+    check_document_revision(quote, quote_in.expected_updated_at)
+    if quote_in.items is not None:
+        replace_billing_items(quote, QuoteItem, quote_in.items)
+
+    update_data = quote_in.model_dump(exclude_unset=True, exclude={"items", "expected_updated_at"})
     for field, value in update_data.items():
         setattr(quote, field, value)
     
@@ -630,15 +666,7 @@ async def add_quote_item(
     workspace_id: int = Depends(get_current_workspace_id)
 ):
     """Add an item to a quote"""
-    quote = db.query(Quote).options(
-        joinedload(Quote.items)
-    ).filter(
-        Quote.id == quote_id,
-        Quote.workspace_id == workspace_id
-    ).first()
-    
-    if not quote:
-        raise HTTPException(status_code=404, detail="Devis non trouvé")
+    quote = locked_quote(db, quote_id, workspace_id)
     
     if quote.status == QuoteStatus.INVOICED:
         raise HTTPException(status_code=400, detail="Impossible de modifier un devis facturé")
@@ -658,6 +686,7 @@ async def add_quote_item(
     
     db.refresh(quote)
     calculate_quote_totals(quote)
+    quote.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(quote)
     
@@ -673,13 +702,9 @@ async def delete_quote_item(
     workspace_id: int = Depends(get_current_workspace_id)
 ):
     """Delete an item from a quote"""
-    quote = db.query(Quote).filter(
-        Quote.id == quote_id,
-        Quote.workspace_id == workspace_id
-    ).first()
-    
-    if not quote:
-        raise HTTPException(status_code=404, detail="Devis non trouvé")
+    quote = locked_quote(db, quote_id, workspace_id)
+    if quote.status == QuoteStatus.INVOICED:
+        raise HTTPException(400, "Impossible de modifier un devis facturé")
     
     item = db.query(QuoteItem).filter(
         QuoteItem.id == item_id,
@@ -694,6 +719,7 @@ async def delete_quote_item(
     
     db.refresh(quote)
     calculate_quote_totals(quote)
+    quote.updated_at = datetime.utcnow()
     db.commit()
     
     return {"message": "Ligne supprimée"}
@@ -717,13 +743,7 @@ async def update_quote_item(
     workspace_id: int = Depends(get_current_workspace_id)
 ):
     """Update an item in a quote"""
-    quote = db.query(Quote).filter(
-        Quote.id == quote_id,
-        Quote.workspace_id == workspace_id
-    ).first()
-    
-    if not quote:
-        raise HTTPException(status_code=404, detail="Devis non trouvé")
+    quote = locked_quote(db, quote_id, workspace_id)
     
     if quote.status == QuoteStatus.INVOICED:
         raise HTTPException(status_code=400, detail="Impossible de modifier un devis facturé")
@@ -747,6 +767,7 @@ async def update_quote_item(
     db.flush()
     db.refresh(quote)
     calculate_quote_totals(quote)
+    quote.updated_at = datetime.utcnow()
     db.commit()
     
     return {"message": "Ligne mise à jour", "item": {
@@ -767,13 +788,7 @@ async def delete_quote(
     workspace_id: int = Depends(get_current_workspace_id)
 ):
     """Delete a quote"""
-    quote = db.query(Quote).filter(
-        Quote.id == quote_id,
-        Quote.workspace_id == workspace_id
-    ).first()
-    
-    if not quote:
-        raise HTTPException(status_code=404, detail="Devis non trouvé")
+    quote = locked_quote(db, quote_id, workspace_id)
     
     if quote.status == QuoteStatus.INVOICED:
         raise HTTPException(status_code=400, detail="Impossible de supprimer un devis facturé")
@@ -792,16 +807,7 @@ async def convert_quote_to_invoice(
     workspace_id: int = Depends(get_current_workspace_id)
 ):
     """Convert a quote to an invoice"""
-    quote = db.query(Quote).options(
-        joinedload(Quote.items),
-        joinedload(Quote.billing_client)
-    ).filter(
-        Quote.id == quote_id,
-        Quote.workspace_id == workspace_id
-    ).first()
-    
-    if not quote:
-        raise HTTPException(status_code=404, detail="Devis non trouvé")
+    quote = locked_quote(db, quote_id, workspace_id)
     
     if quote.status == QuoteStatus.INVOICED:
         raise HTTPException(status_code=400, detail="Ce devis a déjà été converti en facture")
@@ -809,11 +815,6 @@ async def convert_quote_to_invoice(
     if quote.status != QuoteStatus.ACCEPTED:
         raise HTTPException(status_code=400, detail="Seuls les devis acceptés peuvent être convertis")
     
-    db.query(Workspace).filter_by(id=workspace_id).with_for_update().one()
-    db.refresh(quote)
-    if quote.status == QuoteStatus.INVOICED:
-        raise HTTPException(status_code=409, detail="Devis déjà converti")
-
     # Create invoice
     invoice = Invoice(
         workspace_id=workspace_id,
@@ -1737,16 +1738,19 @@ async def update_invoice(
     if not invoice:
         raise HTTPException(status_code=404, detail="Facture non trouvée")
     
-    update_data = invoice_in.model_dump(exclude_unset=True)
+    check_document_revision(invoice, invoice_in.expected_updated_at)
+    update_data = invoice_in.model_dump(exclude_unset=True, exclude={"items", "expected_updated_at"})
     if "legal_details" in update_data:
         update_data["legal_details"] = invoice_in.legal_details.model_dump(mode="json") if invoice_in.legal_details else None
     target = update_data.pop("status", None)
-    if update_data:
+    if update_data or invoice_in.items is not None:
         require_draft(invoice)
         for field, value in update_data.items():
             if value is None and field in {"title", "issue_date", "tax_rate", "discount_percent"}:
                 raise HTTPException(422, "Champ obligatoire")
             setattr(invoice, field, value)
+        if invoice_in.items is not None:
+            replace_billing_items(invoice, InvoiceItem, invoice_in.items)
         calculate_invoice_totals(invoice)
         audit_invoice(invoice, "draft_updated", current_user.id)
     if target is not None:
@@ -1788,6 +1792,7 @@ async def add_invoice_item(
     
     db.refresh(invoice)
     calculate_invoice_totals(invoice)
+    invoice.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(invoice)
     
@@ -1823,6 +1828,7 @@ async def delete_invoice_item(
     
     db.refresh(invoice)
     calculate_invoice_totals(invoice)
+    invoice.updated_at = datetime.utcnow()
     db.commit()
     
     return {"message": "Ligne supprimée"}
@@ -2621,15 +2627,7 @@ async def send_quote(
     workspace_id: int = Depends(get_current_workspace_id)
 ):
     """Mark quote as sent"""
-    quote = db.query(Quote).options(
-        joinedload(Quote.billing_client)
-    ).filter(
-        Quote.id == quote_id,
-        Quote.workspace_id == workspace_id
-    ).first()
-    
-    if not quote:
-        raise HTTPException(status_code=404, detail="Devis non trouvé")
+    quote = locked_quote(db, quote_id, workspace_id)
     
     if quote.status not in [QuoteStatus.DRAFT, QuoteStatus.SENT]:
         raise HTTPException(status_code=400, detail="Ce devis ne peut pas être envoyé")
@@ -2652,13 +2650,7 @@ async def accept_quote(
     workspace_id: int = Depends(get_current_workspace_id)
 ):
     """Mark quote as accepted"""
-    quote = db.query(Quote).filter(
-        Quote.id == quote_id,
-        Quote.workspace_id == workspace_id
-    ).first()
-    
-    if not quote:
-        raise HTTPException(status_code=404, detail="Devis non trouvé")
+    quote = locked_quote(db, quote_id, workspace_id)
     
     if quote.status not in [QuoteStatus.SENT, QuoteStatus.DRAFT]:
         raise HTTPException(status_code=400, detail="Seuls les devis envoyés peuvent être acceptés")
@@ -2679,13 +2671,7 @@ async def reject_quote(
     workspace_id: int = Depends(get_current_workspace_id)
 ):
     """Mark quote as rejected"""
-    quote = db.query(Quote).filter(
-        Quote.id == quote_id,
-        Quote.workspace_id == workspace_id
-    ).first()
-    
-    if not quote:
-        raise HTTPException(status_code=404, detail="Devis non trouvé")
+    quote = locked_quote(db, quote_id, workspace_id)
     
     if quote.status not in [QuoteStatus.SENT, QuoteStatus.DRAFT]:
         raise HTTPException(status_code=400, detail="Ce devis ne peut pas être refusé")

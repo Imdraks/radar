@@ -113,6 +113,13 @@ class QuoteItemCreate(QuoteItemBase):
     position: int = 0
 
 
+class QuoteItemEdit(QuoteItemBase):
+    id: Optional[int] = Field(None, gt=0)
+    quantity: Decimal = Field(Decimal("1"), max_digits=10, decimal_places=2)
+    unit: str = Field("unité", max_length=50)
+    unit_price: Decimal = Field(max_digits=12, decimal_places=2)
+
+
 class QuoteItemResponse(QuoteItemBase):
     """Quote item response schema"""
     id: int
@@ -157,6 +164,8 @@ class QuoteUpdate(BaseModel):
     terms: Optional[str] = None
     notes: Optional[str] = None
     status: Optional[QuoteStatus] = None
+    expected_updated_at: Optional[datetime] = None
+    items: Optional[List[QuoteItemEdit]] = None
 
 
 class QuoteResponse(QuoteBase):
@@ -224,6 +233,13 @@ class InvoiceItemCreate(InvoiceItemBase):
     position: int = 0
 
 
+class InvoiceItemEdit(InvoiceItemBase):
+    id: Optional[int] = Field(None, gt=0)
+    quantity: Decimal = Field(Decimal("1"), gt=0, max_digits=10, decimal_places=2)
+    unit: str = Field("unité", max_length=50)
+    unit_price: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+
+
 class InvoiceItemResponse(InvoiceItemBase):
     """Invoice item response schema"""
     id: int
@@ -278,6 +294,8 @@ class InvoiceUpdate(BaseModel):
     terms: Optional[str] = None
     notes: Optional[str] = None
     status: Optional[InvoiceStatus] = None
+    expected_updated_at: Optional[datetime] = None
+    items: Optional[List[InvoiceItemEdit]] = None
 
 
 class InvoicePaymentUpdate(BaseModel):
