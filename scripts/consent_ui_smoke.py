@@ -143,6 +143,13 @@ async def main():
             await short_page.goto(BASE + "/factures/1/mandat-sepa", wait_until="networkidle")
             await expect(short_page.get_by_role("heading", name="Coordonnées bancaires")).to_be_visible()
             await expect(short_page.get_by_role("complementary", name="Choix des cookies")).to_have_count(0)
+            notice = short_page.get_by_role("link", name="Confidentialité du mandat SEPA", exact=True)
+            await expect(notice).to_have_attribute("href", "/privacy#mandats-sepa")
+            async with short_page.expect_popup() as notice_popup:
+                await notice.tap()
+            notice_page = await notice_popup.value
+            await expect(notice_page.locator("#mandats-sepa").get_by_role("heading", name="Mandats de prélèvement SEPA")).to_be_visible()
+            await notice_page.close()
             await short_page.get_by_role("textbox", name="IBAN", exact=True).tap()
             assert not await short_page.evaluate("localStorage.getItem('cookie-consent')")
             assert len(requests) == request_count

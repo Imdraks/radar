@@ -188,6 +188,9 @@ function MandateSteps({ id }: { id: string }) {
                 <h2 id="sepa-step-title" ref={heading} tabIndex={-1}>{steps[step]}</h2>
                 {step === 0 && (
                   <div className="radar-contact-fields grid w-full gap-3 text-left sm:grid-cols-2">
+                    <p className="text-sm text-muted-foreground sm:col-span-2">
+                      Le créancier utilise ces coordonnées pour le prélèvement. Le mandat signé est conservé dans son espace Radar.
+                    </p>
                     <label className="block text-sm sm:col-span-2">Titulaire du compte
                       <input className="radar-contact-input" autoComplete="off" required maxLength={160}
                         value={details.holder_name} onChange={event => changeDetails("holder_name", event.target.value)} />
@@ -249,7 +252,7 @@ function MandateSteps({ id }: { id: string }) {
           )}
         </div>
         <div className="radar-contact-caption">
-          <Link href="/privacy#signatures" target="_blank" rel="noopener noreferrer">Confidentialité <ArrowUpRight size={12} aria-hidden="true" /></Link>
+          <Link href="/privacy#mandats-sepa" target="_blank" rel="noopener noreferrer">Confidentialité du mandat SEPA <ArrowUpRight size={12} aria-hidden="true" /></Link>
         </div>
       </main>
     </div>
