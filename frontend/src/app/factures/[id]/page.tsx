@@ -5,7 +5,7 @@ import {
   BillingDocumentLines, BillingSaveActions, billingDocumentIsDirty, billingDraftTotals,
   formatBillingAmount as formatCurrency, type BillingLine,
 } from '@/components/billing/BillingDocumentLines';
-import { OnsiteSignature } from '@/components/billing/OnsiteSignature';
+import { OnsiteSignature, OnsiteSignatureAction } from '@/components/billing/OnsiteSignature';
 import { workspaceFetch } from "@/lib/workspace-fetch";
 
 import { useState, useEffect } from 'react';
@@ -501,7 +501,7 @@ export default function InvoiceDetailPage() {
     if (pdfUrl) {
       const a = document.createElement('a');
       a.href = pdfUrl;
-      a.download = `${invoice?.reference || 'facture'}.pdf`;
+      a.download = `${invoice?.reference || 'facture'}${invoice?.onsite_signed_at ? '-signe' : ''}.pdf`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -534,7 +534,7 @@ export default function InvoiceDetailPage() {
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" onClick={generatePdf} disabled={editing || generatingPdf}>
             {generatingPdf ? <RadarSpinner className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
-            {generatingPdf ? 'Génération...' : 'PDF'}
+            {generatingPdf ? 'Chargement…' : invoice.onsite_signed_at ? 'PDF signé' : 'PDF'}
           </Button>
           {pdfUrl && (
             <>
@@ -548,7 +548,7 @@ export default function InvoiceDetailPage() {
               </Button>
               <Button variant="outline" onClick={saveToDrive} disabled={editing || savingToDrive}>
                 <Cloud className="h-4 w-4 mr-2" />
-                {savingToDrive ? 'Sauvegarde...' : 'Sauver sur Drive'}
+                {savingToDrive ? 'Sauvegarde…' : invoice.onsite_signed_at ? 'Sauver le PDF signé sur Drive' : 'Sauver sur Drive'}
               </Button>
             </>
           )}
@@ -557,6 +557,9 @@ export default function InvoiceDetailPage() {
               <ExternalLink className="h-4 w-4 mr-2" />
               Voir sur Drive
             </Button>
+          )}
+          {invoice.onsite_signature_enabled && !invoice.onsite_signed_at && invoice.status !== 'CANCELLED' && !invoice.credited_at && (
+            <OnsiteSignatureAction kind="invoices" id={invoice.id} disabled={editing || invoice.status === 'DRAFT'} />
           )}
           {invoice.status === 'DRAFT' && (
             <Button variant="outline" disabled={editing} onClick={() => updateStatus('SENT')}>

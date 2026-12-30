@@ -334,7 +334,10 @@ class GoogleWorkspaceService:
         file_content: bytes,
         filename: str,
         mime_type: str = "application/pdf",
-        parent_folder_id: Optional[str] = None
+        parent_folder_id: Optional[str] = None,
+        *,
+        replace_file_id: Optional[str] = None,
+        app_properties: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """
         Upload a file to Google Drive.
@@ -343,42 +346,50 @@ class GoogleWorkspaceService:
             file_content: File bytes
             filename: Name for the file
             mime_type: MIME type of the file
-            parent_folder_id: Optional parent folder ID
+            parent_folder_id: Optional parent folder ID for a new file
+            replace_file_id: Update an existing file without changing its parent or link
+            app_properties: Private application metadata associated with this file
             
         Returns:
             File metadata with id and webViewLink
         """
-        import base64
-        
-        # For multipart upload
+        from urllib.parse import quote
+
         metadata = {"name": filename}
-        if parent_folder_id:
+        if parent_folder_id and not replace_file_id:
             metadata["parents"] = [parent_folder_id]
-        
-        # Use resumable upload for larger files
-        async with httpx.AsyncClient() as client:
+        if app_properties:
+            metadata["appProperties"] = app_properties
+        endpoint = "https://www.googleapis.com/upload/drive/v3/files"
+        if replace_file_id:
+            endpoint += "/" + quote(replace_file_id, safe="")
+
+        async with httpx.AsyncClient(timeout=60.0) as client:
             access_token = await self.get_access_token()
-            
-            # Step 1: Initiate resumable upload
-            init_response = await client.post(
-                "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable",
+
+            init_response = await client.request(
+                "PATCH" if replace_file_id else "POST",
+                endpoint,
+                params={
+                    "uploadType": "resumable",
+                    "supportsAllDrives": "true",
+                    "fields": "id,name,webViewLink,mimeType",
+                },
                 headers={
                     "Authorization": f"Bearer {access_token}",
                     "Content-Type": "application/json",
+                    "X-Upload-Content-Type": mime_type,
+                    "X-Upload-Content-Length": str(len(file_content)),
                 },
-                json=metadata
+                json=metadata,
             )
-            
+            if init_response.status_code == 404 and replace_file_id:
+                raise FileNotFoundError("Drive file is unavailable", 404)
             if init_response.status_code != 200:
-                raise GoogleAPIError(
-                    f"Failed to initiate upload: {init_response.text}",
-                    init_response.status_code
-                )
-            
+                raise GoogleAPIError("Failed to initiate Drive upload", init_response.status_code)
+
             from app.services.safe_provider_url import google_upload_url
             upload_url = google_upload_url(init_response.headers.get("Location"))
-            
-            # Step 2: Upload file content
             upload_response = await client.put(
                 upload_url,
                 headers={
@@ -389,20 +400,14 @@ class GoogleWorkspaceService:
             )
             
             if upload_response.status_code not in [200, 201]:
-                raise GoogleAPIError(
-                    f"Failed to upload file: {upload_response.text}",
-                    upload_response.status_code
-                )
-            
+                raise GoogleAPIError("Failed to upload file to Drive", upload_response.status_code)
+
             result = upload_response.json()
-            
-            # Get full metadata with webViewLink
-            file_metadata = await self.get_file_metadata(
-                result["id"],
-                "id,name,webViewLink,mimeType"
-            )
-            
-            return file_metadata
+            if not isinstance(result, dict) or not result.get("id") or (
+                replace_file_id and result["id"] != replace_file_id
+            ):
+                raise GoogleAPIError("Drive upload returned unexpected metadata", 502)
+            return result
     
     async def get_file_metadata(
         self,

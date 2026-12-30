@@ -1,16 +1,19 @@
 import base64
 import hashlib
 import json
+import time
 from decimal import Decimal
 from io import BytesIO
 from zipfile import ZipFile
 
+import httpx
 import pytest
 from PIL import Image, ImageDraw
 from pypdf import PdfReader
+from redis.exceptions import RedisError
 from sqlalchemy import text
 
-from app.db.models.billing import BillingClient
+from app.db.models.billing import BillingClient, Invoice, Quote
 
 
 def ready_to_issue(db, workspace, invoice_id):
@@ -217,7 +220,7 @@ def test_document_details_and_lines_are_saved_together(
 
 @pytest.mark.parametrize("kind", ["quotes", "invoices"])
 def test_onsite_signature_preserves_reviewed_pdf_and_enforces_document_status(
-    client, db_session, actors, headers, kind
+    client, db_session, actors, headers, kind, monkeypatch
 ):
     workspace, other_workspace = actors[1]
     workspace.plan = other_workspace.plan = "business"
@@ -299,6 +302,12 @@ def test_onsite_signature_preserves_reviewed_pdf_and_enforces_document_status(
     assert "Camille de Recette" in copy.pages[-1].extract_text()
     assert payload["document_sha256"] in copy.pages[-1].extract_text()
 
+    standard_pdf = client.get(url + "/pdf", headers=headers())
+    assert standard_pdf.status_code == 200
+    assert standard_pdf.content == final.content
+    assert standard_pdf.headers["cache-control"] == "no-store"
+    assert standard_pdf.headers["content-disposition"].endswith("-signe.pdf")
+
     state = client.get(url, headers=headers()).json()
     assert state["onsite_signed_at"]
     if kind == "quotes":
@@ -311,6 +320,91 @@ def test_onsite_signature_preserves_reviewed_pdf_and_enforces_document_status(
     else:
         assert state["status"] == "SENT"
         assert Decimal(state["amount_paid"]) == 0
+        paid = client.post(url + "/payment", headers=headers(), json={"amount_paid": "40"})
+        assert paid.status_code == 200, paid.text
+        assert paid.json()["status"] == "PARTIAL"
+    assert client.get(url + "/pdf", headers=headers()).content == final.content
+
+    def unavailable_cache(key, *, strict=False):
+        raise RedisError("synthetic outage")
+
+    monkeypatch.setattr("app.api.billing.cache_get", unavailable_cache)
+    assert client.post(url + "/pdf/drive", headers=headers()).status_code == 503
+    monkeypatch.setattr("app.api.billing.cache_get", lambda key, *, strict=False: None)
+    monkeypatch.setattr("app.services.google_workspace.cache_get", lambda key, *, strict=False: None)
+    offline = client.post(url + "/pdf/drive", headers=headers())
+    assert offline.status_code == 409
+    assert "Connectez Google Drive" in offline.json()["detail"]
+
+    tokens = {
+        "access_token": "fixture-drive-only-token",
+        "expires_at": time.time() + 3600,
+        "email": "drive@example.invalid",
+    }
+
+    def drive_tokens(key, *, strict=False):
+        assert key == f"google_workspace_tokens:{actors[0][0].id}"
+        return tokens
+
+    monkeypatch.setattr("app.services.google_workspace.cache_get", drive_tokens)
+    monkeypatch.setattr("app.api.billing.cache_get", drive_tokens)
+    document_row = db_session.get(Quote if kind == "quotes" else Invoice, document["id"])
+    document_row.drive_pdf_id = "billing-previous-unsigned"
+    db_session.commit()
+    upload_methods = []
+    sent_pdfs = []
+    upload_fails = False
+
+    def fake_drive(request):
+        path = request.url.path
+        if request.method == "GET" and path == "/drive/v3/files":
+            return httpx.Response(200, json={"files": [{"id": "billing-drive-folder"}]})
+        if request.method == "GET" and path == "/drive/v3/files/billing-previous-unsigned":
+            return httpx.Response(200, json={"id": "billing-previous-unsigned"})
+        if request.method == "GET" and path == "/drive/v3/files/billing-drive-pdf":
+            return httpx.Response(200, json={"id": "billing-drive-pdf",
+                                            "appProperties": {"radarOnsiteSignature": "true"}})
+        if request.method in {"POST", "PATCH"} and path.startswith("/upload/drive/v3/files"):
+            assert request.headers["authorization"] == "Bearer fixture-drive-only-token"
+            assert request.url.params["uploadType"] == "resumable"
+            metadata = json.loads(request.content)
+            assert metadata["name"].endswith("-signe.pdf")
+            if request.method == "POST":
+                assert metadata["parents"] == ["billing-drive-folder"]
+                assert metadata["appProperties"] == {"radarOnsiteSignature": "true"}
+            else:
+                assert path.endswith("/billing-drive-pdf")
+                assert "parents" not in metadata
+            upload_methods.append(request.method)
+            return httpx.Response(200, headers={
+                "Location": "https://www.googleapis.com/upload/drive/v3/files?upload_id=test"
+            })
+        if request.method == "PUT" and request.url.params.get("upload_id") == "test":
+            sent_pdfs.append(request.content)
+            if upload_fails:
+                return httpx.Response(503)
+            return httpx.Response(200, json={
+                "id": "billing-drive-pdf",
+                "webViewLink": "https://drive.google.com/file/d/billing-drive-pdf/view",
+            })
+        raise AssertionError(f"Unexpected provider action: {request.method} {path}")
+
+    async_client = httpx.AsyncClient
+    monkeypatch.setattr("app.services.google_workspace.httpx.AsyncClient", lambda **kwargs:
+                        async_client(transport=httpx.MockTransport(fake_drive), **kwargs))
+
+    uploaded = client.post(url + "/pdf/drive", headers=headers())
+    assert uploaded.status_code == 200, uploaded.text
+    assert uploaded.json()["drive_file_id"] == "billing-drive-pdf"
+    upload_fails = True
+    replacement = client.post(url + "/pdf/drive", headers=headers())
+    assert replacement.status_code == 502
+    assert client.get(url, headers=headers()).json()["drive_pdf_id"] == "billing-drive-pdf"
+    upload_fails = False
+    replacement = client.post(url + "/pdf/drive", headers=headers())
+    assert replacement.status_code == 200, replacement.text
+    assert upload_methods == ["POST", "PATCH", "PATCH"]
+    assert sent_pdfs == [final.content, final.content, final.content]
 
     archive = client.get(f"/api/v1/privacy/workspace-export?workspace_id={workspace.id}", headers=headers())
     assert archive.status_code == 200, archive.text if archive.status_code != 200 else None
