@@ -21,6 +21,9 @@ import {
 import { RadarSpinner } from '@/components/ui/radar-loader';
 import Link from 'next/link';
 import { AppLayoutWithOnboarding, ProtectedRoute } from "@/components/layout";
+import { ProjectPicker } from "@/components/projects/ProjectPicker";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import type { ProjectDirectoryEntry } from "@/lib/project-directory";
 import { useSubscriptionStore, useWorkspaceWrite } from "@/store/subscriptionStore";
 import {
   DropdownMenu,
@@ -58,12 +61,6 @@ interface ProductionColumn {
 interface ProductionData {
   columns: ProductionColumn[];
   total_items: number;
-}
-
-interface Project {
-  id: number;
-  name: string;
-  client_name?: string;
 }
 
 const STATUS_COLORS: Record<string, string> = {
@@ -107,10 +104,12 @@ function ProductionScope() {
 function ProductionContent({ workspaceId, projectId }: { workspaceId: number; projectId?: number }) {
   const canWrite = useWorkspaceWrite();
   const [data, setData] = useState<ProductionData | null>(null);
-  const [projects, setProjects] = useState<Project[]>([]);
+  const [scopedProject, setScopedProject] = useState<ProjectDirectoryEntry | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
   const [draggedItem, setDraggedItem] = useState<ProductionItem | null>(null);
   const [moving, setMoving] = useState(false);
   
@@ -126,10 +125,10 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
   }>({ name: '', type: '', due_date: '', link: '' });
 
   // Form state
-  const selectedProjectId = projectId?.toString() ?? '';
+  const [projectSelection, setProjectSelection] = useState<ProjectDirectoryEntry | null>(null);
+  const selectedProject = scopedProject ?? projectSelection;
   const [newDeliverable, setNewDeliverable] = useState({
     name: '',
-    project_id: selectedProjectId,
     type: '',
     due_date: '',
     link: '',
@@ -142,27 +141,24 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
       const token = localStorage.getItem('access_token');
       const workspace = `workspace_id=${workspaceId}`;
       const scope = projectId === undefined ? workspace : `${workspace}&project_id=${projectId}`;
-      const projectsPath = projectId === undefined ? '/api/v1/agency/projects' : `/api/v1/agency/projects/${projectId}`;
-      const [productionRes, projectsRes] = await Promise.all([
-        workspaceFetch(`/api/v1/agency/production?${scope}`, {
-          headers: { 'Authorization': `Bearer ${token}` },
-        }),
-        workspaceFetch(`${projectsPath}?${workspace}`, {
-          headers: { 'Authorization': `Bearer ${token}` },
+      const headers = { Authorization: `Bearer ${token}` };
+      const [productionRes, projectRes] = await Promise.all([
+        workspaceFetch(`/api/v1/agency/production?${scope}`, { headers }),
+        projectId === undefined ? null : workspaceFetch(`/api/v1/agency/projects/${projectId}?${workspace}`, {
+          headers,
         }),
       ]);
       
-      if (projectId !== undefined && projectsRes.status === 404) {
+      if (projectRes?.status === 404) {
         setLoadError('Ce projet est introuvable dans cet espace.');
         return;
       }
-      if (!productionRes.ok || (projectId !== undefined && !projectsRes.ok)) {
+      if (!productionRes.ok || projectRes?.ok === false) {
         throw new Error('Production indisponible');
       }
       setData(await productionRes.json());
-      if (projectsRes.ok) {
-        const result = await projectsRes.json();
-        setProjects(projectId === undefined ? result : [result]);
+      if (projectRes) {
+        setScopedProject(await projectRes.json());
       }
     } catch {
       setLoadError('Impossible de charger la production.');
@@ -211,10 +207,12 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
 
   const handleCreateDeliverable = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+    if (!canWrite || isCreating || !selectedProject) return;
+    setIsCreating(true);
+    setCreateError('');
     try {
       const token = localStorage.getItem('access_token');
-      const response = await workspaceFetch('/api/v1/agency/deliverables', {
+      const response = await workspaceFetch(`/api/v1/agency/deliverables?workspace_id=${workspaceId}`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${token}`,
@@ -222,18 +220,20 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
         },
         body: JSON.stringify({
           ...newDeliverable,
-          project_id: parseInt(newDeliverable.project_id),
+          project_id: selectedProject.id,
           due_date: newDeliverable.due_date || null,
         }),
       });
       
-      if (response.ok) {
-        setShowAddModal(false);
-        setNewDeliverable({ name: '', project_id: selectedProjectId, type: '', due_date: '', link: '', notes: '' });
-        await fetchData();
-      }
-    } catch (err) {
-      console.error('Failed to create deliverable:', err);
+      if (!response.ok) throw new Error('Production write failed');
+      setShowAddModal(false);
+      setProjectSelection(null);
+      setNewDeliverable({ name: '', type: '', due_date: '', link: '', notes: '' });
+      await fetchData();
+    } catch {
+      setCreateError('Impossible de créer le livrable. Vérifiez le projet et réessayez.');
+    } finally {
+      setIsCreating(false);
     }
   };
 
@@ -336,6 +336,15 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
 
   return (
     <div className="h-full flex flex-col">
+      <Dialog
+        open={canWrite && showAddModal}
+        onOpenChange={open => {
+          if (!isCreating) {
+            setCreateError('');
+            setShowAddModal(open);
+          }
+        }}
+      >
       {/* Header */}
       <div className="px-6 py-4 bg-white border-b border-gray-200">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -343,7 +352,7 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
             <h1 className="text-[28px] font-semibold tracking-tight text-foreground">Production</h1>
             {projectId !== undefined && (
               <p className="flex flex-wrap items-baseline gap-2 text-sm text-muted-foreground">
-                <Link href={`/projects/${projectId}`} className="font-medium text-primary underline">{projects[0]?.name}</Link>
+                <Link href={`/projects/${projectId}`} className="font-medium text-primary underline">{scopedProject?.name}</Link>
                 <Link href="/production" className="underline">Voir toute la production</Link>
               </p>
             )}
@@ -352,13 +361,12 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
             </p>
           </div>
           {canWrite && (
-            <button
-              onClick={() => setShowAddModal(true)}
-              className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
-            >
-              <Plus className="h-4 w-4" />
-              Nouveau livrable
-            </button>
+            <DialogTrigger asChild>
+              <button type="button" className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90">
+                <Plus className="h-4 w-4" />
+                Nouveau livrable
+              </button>
+            </DialogTrigger>
           )}
         </div>
       </div>
@@ -515,26 +523,15 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
         </div>
       </div>
 
-      {/* Add Deliverable Modal */}
-      {canWrite && showAddModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4">
-            <div className="flex items-center justify-between p-4 border-b border-gray-200">
-              <h2 className="text-lg font-semibold">Nouveau livrable</h2>
-              <button
-                onClick={() => setShowAddModal(false)}
-                className="p-1 hover:bg-gray-100 rounded"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            
-            <form onSubmit={handleCreateDeliverable} className="p-4 space-y-4">
+        <DialogContent closeLabel="Fermer" className="w-11/12 max-h-[90dvh] overflow-y-auto rounded-xl">
+          <DialogTitle>Nouveau livrable</DialogTitle>
+          <form onSubmit={handleCreateDeliverable} className="space-y-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
+                <label htmlFor="deliverable-name" className="block text-sm font-medium mb-1">
                   Nom *
                 </label>
                 <input
+                  id="deliverable-name"
                   type="text"
                   required
                   value={newDeliverable.name}
@@ -544,32 +541,24 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
                 />
               </div>
               
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Projet *
-                </label>
-                <select
-                  required
-                  disabled={projectId !== undefined}
-                  value={newDeliverable.project_id}
-                  onChange={(e) => setNewDeliverable({ ...newDeliverable, project_id: e.target.value })}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
-                >
-                  <option value="">Sélectionner un projet</option>
-                  {projects.map((project) => (
-                    <option key={project.id} value={project.id}>
-                      {project.name} {project.client_name && `- ${project.client_name}`}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {scopedProject ? (
+                <div>
+                  <label htmlFor="deliverable-project" className="block text-sm font-medium mb-1">Projet *</label>
+                  <select id="deliverable-project" value={scopedProject.id} disabled className="w-full rounded-lg border bg-background px-3 py-2">
+                    <option value={scopedProject.id}>{scopedProject.name}</option>
+                  </select>
+                </div>
+              ) : (
+                <ProjectPicker workspaceId={workspaceId} value={projectSelection} onChange={setProjectSelection} disabled={isCreating} />
+              )}
               
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label htmlFor="deliverable-type" className="block text-sm font-medium mb-1">
                     Type
                   </label>
                   <select
+                    id="deliverable-type"
                     value={newDeliverable.type}
                     onChange={(e) => setNewDeliverable({ ...newDeliverable, type: e.target.value })}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
@@ -585,10 +574,11 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
                 </div>
                 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label htmlFor="deliverable-due" className="block text-sm font-medium mb-1">
                     Date limite
                   </label>
                   <input
+                    id="deliverable-due"
                     type="date"
                     value={newDeliverable.due_date}
                     onChange={(e) => setNewDeliverable({ ...newDeliverable, due_date: e.target.value })}
@@ -598,10 +588,11 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
               </div>
               
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
+                <label htmlFor="deliverable-link" className="block text-sm font-medium mb-1">
                   Lien (Google Drive, Figma, etc.)
                 </label>
                 <input
+                  id="deliverable-link"
                   type="url"
                   value={newDeliverable.link}
                   onChange={(e) => setNewDeliverable({ ...newDeliverable, link: e.target.value })}
@@ -610,9 +601,11 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
                 />
               </div>
               
-              <div className="flex justify-end gap-3 pt-4 border-t border-gray-200">
+              {createError && <p role="alert" className="text-sm text-destructive">{createError}</p>}
+              <div className="flex flex-wrap justify-end gap-3 pt-4 border-t border-gray-200">
                 <button
                   type="button"
+                  disabled={isCreating}
                   onClick={() => setShowAddModal(false)}
                   className="px-4 py-2 text-gray-700 hover:bg-gray-100 rounded-lg"
                 >
@@ -620,15 +613,15 @@ function ProductionContent({ workspaceId, projectId }: { workspaceId: number; pr
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90"
+                  disabled={isCreating || !selectedProject}
+                  className="px-4 py-2 bg-primary text-primary-foreground rounded-xl hover:bg-primary/90 disabled:opacity-50"
                 >
-                  Créer le livrable
+                  {isCreating ? 'Création…' : 'Créer le livrable'}
                 </button>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* View Deliverable Modal */}
       {showViewModal && selectedItem && (

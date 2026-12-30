@@ -28,6 +28,7 @@ import { AppLayoutWithOnboarding, ProtectedRoute } from "@/components/layout";
 import { useFeature, useSubscriptionStore, useWorkspaceWrite } from "@/store/subscriptionStore";
 import { ClientPicker } from "@/components/clients/ClientPicker";
 import type { ClientDirectoryEntry } from "@/lib/client-directory";
+import { searchProjectDirectory } from "@/lib/project-directory";
 import { useDebounce } from "@/lib/performance";
 import {
   DropdownMenu,
@@ -112,20 +113,13 @@ function ProjectsContent({ workspaceId }: { workspaceId: number }) {
 
   const term = useDebounce(search.trim());
   const waitingForSearch = term !== search.trim();
-  const directory = useQuery<{ items: Project[]; total: number }>({
+  const directory = useQuery({
     queryKey: [...projectsKey, filterStatus, term, page],
     enabled: !waitingForSearch,
-    queryFn: async ({ signal }) => {
-      const token = localStorage.getItem('access_token');
-      const response = await workspaceFetch(`/api/v1/agency/projects/search?workspace_id=${workspaceId}`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ search: term, status: filterStatus || null, skip: page * projectsPerPage, limit: projectsPerPage }),
-        signal,
-      });
-      if (!response.ok) throw new Error('Impossible de charger les projets.');
-      return response.json();
-    },
+    queryFn: ({ signal }) => searchProjectDirectory<Project>({
+      workspaceId, search: term, status: filterStatus || null, skip: page * projectsPerPage,
+      limit: projectsPerPage, signal,
+    }),
   });
   const { data: deals = [] } = useQuery<Deal[]>({
     queryKey: ['project-won-deals', workspaceId],

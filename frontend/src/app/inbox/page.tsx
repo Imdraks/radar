@@ -29,7 +29,6 @@ import {
   Package,
 } from 'lucide-react';
 import { RadarSpinner } from '@/components/ui/radar-loader';
-import Link from 'next/link';
 import { AppLayoutWithOnboarding, ProtectedRoute } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -61,8 +60,9 @@ import {
 import { format, formatDistanceToNow } from 'date-fns';
 import { fr } from 'date-fns/locale';
 import { toast } from 'sonner';
-import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { searchClientDirectory } from '@/lib/client-directory';
+import { searchProjectDirectory } from '@/lib/project-directory';
 import { useDebounce } from '@/lib/performance';
 import { useFeature, useSubscriptionStore, useWorkspaceWrite } from '@/store/subscriptionStore';
 
@@ -138,20 +138,21 @@ const renderColoredText = (text: string) => {
 };
 
 export default function InboxPage() {
+  const workspaceId = useSubscriptionStore(state => state.subscription?.workspace_id);
   return (
     <ProtectedRoute>
       <AppLayoutWithOnboarding>
-        <InboxContent />
+        {workspaceId !== undefined && <InboxContent key={workspaceId} workspaceId={workspaceId} />}
       </AppLayoutWithOnboarding>
     </ProtectedRoute>
   );
 }
 
-function InboxContent() {
+function InboxContent({ workspaceId }: { workspaceId: number }) {
   const cache = useQueryClient();
   const hasClients = useFeature('clients');
+  const hasProjects = useFeature('projects');
   const canWrite = useWorkspaceWrite();
-  const activeWorkspace = useSubscriptionStore(state => state.subscription?.workspace_id);
   const [data, setData] = useState<InboxData | null>(null);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<string>('inbox');
@@ -169,93 +170,27 @@ function InboxContent() {
   const [mentionQuery, setMentionQuery] = useState('');
   const [mentionType, setMentionType] = useState<'@' | '#'>('@');
   const [cursorPosition, setCursorPosition] = useState(0);
-  const [projects, setProjects] = useState<string[]>([]);
-  const clientTerm = useDebounce(mentionQuery.trim());
-  const searchClients = showMentions && mentionType === '@' && hasClients;
-  const waitingForSearch = clientTerm !== mentionQuery.trim();
+  const [creatingMention, setCreatingMention] = useState(false);
+  const term = useDebounce(mentionQuery.trim());
+  const waitingForSearch = term !== mentionQuery.trim();
+  const searchEnabled = showMentions && (mentionType === '@' ? hasClients : hasProjects);
   const clientSuggestions = useQuery({
-    queryKey: ['clients', activeWorkspace, 'mentions', clientTerm],
-    queryFn: activeWorkspace === undefined ? skipToken : ({ signal }) => searchClientDirectory({
-      workspaceId: activeWorkspace, search: clientTerm, skip: 0, limit: 5, signal,
+    queryKey: ['clients', workspaceId, 'mentions', term],
+    queryFn: ({ signal }) => searchClientDirectory({
+      workspaceId, search: term, skip: 0, limit: 5, signal,
     }),
-    enabled: searchClients && activeWorkspace !== undefined && !waitingForSearch,
+    enabled: searchEnabled && mentionType === '@' && !waitingForSearch,
+  });
+  const projectSuggestions = useQuery({
+    queryKey: ['project-directory', workspaceId, 'mentions', term],
+    queryFn: ({ signal }) => searchProjectDirectory({ workspaceId, search: term, skip: 0, limit: 5, signal }),
+    enabled: searchEnabled && mentionType === '#' && !waitingForSearch,
   });
   
   // Triage modal
   const [triageItem, setTriageItem] = useState<InboxItem | null>(null);
   const [triageTarget, setTriageTarget] = useState<string>('task');
   const [isTriaging, setIsTriaging] = useState(false);
-
-  // Workspace state
-  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
-  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
-
-  // Fetch workspace on mount
-  useEffect(() => {
-    const fetchWorkspace = async () => {
-      // First check localStorage
-      const storedId = localStorage.getItem('current_workspace_id');
-      if (storedId) {
-        setWorkspaceId(storedId);
-        return;
-      }
-      
-      // If not in localStorage, fetch user's workspaces
-      try {
-        const token = localStorage.getItem('access_token');
-        if (!token) {
-          setWorkspaceError('Non authentifié');
-          setLoading(false);
-          return;
-        }
-        
-        const res = await workspaceFetch('/api/v1/workspaces', {
-          headers: { 'Authorization': `Bearer ${token}` },
-        });
-        
-        if (res.ok) {
-          const data = await res.json();
-          if (data.items && data.items.length > 0) {
-            const firstWsId = data.items[0].id.toString();
-            localStorage.setItem('current_workspace_id', firstWsId);
-            setWorkspaceId(firstWsId);
-          } else {
-            setWorkspaceError('Aucun workspace disponible');
-            setLoading(false);
-          }
-        } else {
-          setWorkspaceError('Erreur de chargement des workspaces');
-          setLoading(false);
-        }
-      } catch (err) {
-        console.error('Failed to fetch workspaces', err);
-        setWorkspaceError('Erreur de connexion');
-        setLoading(false);
-      }
-    };
-    
-    fetchWorkspace();
-  }, []);
-
-  // Fetch projects for # suggestions. Client suggestions use the CRM directory.
-  useEffect(() => {
-    const fetchMentionData = async () => {
-      try {
-        const token = localStorage.getItem('access_token');
-        // Fetch projects (endpoint is /agency/projects)
-        const projectsRes = await workspaceFetch('/api/v1/agency/projects?limit=100', {
-          headers: { 'Authorization': `Bearer ${token}` },
-        });
-        if (projectsRes.ok) {
-          const projectsData = await projectsRes.json();
-          setProjects(projectsData.map((p: any) => p.name));
-        }
-      } catch (err) {
-        console.error('Failed to fetch mention data', err);
-      }
-    };
-    fetchMentionData();
-  }, []);
 
   // Handle text changes and detect @ or # triggers
   const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -279,11 +214,12 @@ function InboxContent() {
         setShowMentions(true);
         return;
       }
-    } else if (lastHashIndex > lastAtIndex && lastHashIndex >= 0) {
+    } else if (lastHashIndex > lastAtIndex && lastHashIndex >= 0 &&
+        !/[\p{L}\p{N}_/]/u.test(textBeforeCursor.charAt(lastHashIndex - 1))) {
       const query = textBeforeCursor.slice(lastHashIndex + 1);
-      if (!query.includes(' ') && query.length <= 30) {
+      if (!/["\r\n]/.test(query) && query.length <= 60) {
         setMentionType('#');
-        setMentionQuery(query.toLowerCase());
+        setMentionQuery(query);
         setShowMentions(true);
         return;
       }
@@ -319,96 +255,56 @@ function InboxContent() {
     }
   };
 
-  // Create new client via API
-  const createClient = async (name: string) => {
-    try {
-      const token = localStorage.getItem('access_token');
-      const res = await workspaceFetch('/api/v1/agency/clients', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ name, type: 'artist' }),
-      });
-      if (res.ok) {
-        const newClient = await res.json();
-        void cache.invalidateQueries({ queryKey: ['clients', activeWorkspace] });
-        toast.success(`Client "${name}" créé !`);
-        return newClient.name;
-      }
-    } catch (err) {
-      toast.error('Erreur création client');
-    }
-    return null;
-  };
-
-  // Create new project via API
-  const createProject = async (name: string) => {
-    try {
-      const token = localStorage.getItem('access_token');
-      const res = await workspaceFetch('/api/v1/agency/projects', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ name, status: 'active' }),
-      });
-      if (res.ok) {
-        const newProject = await res.json();
-        setProjects(prev => [...prev, newProject.name]);
-        toast.success(`Projet "${name}" créé !`);
-        return newProject.name;
-      }
-    } catch (err) {
-      toast.error('Erreur création projet');
-    }
-    return null;
-  };
-
-  // Handle creating and inserting a new mention
   const handleCreateMention = async (name: string) => {
-    if (!canWrite) return;
-    let createdName: string | null = null;
-    if (mentionType === '@') {
-      createdName = await createClient(name);
-    } else {
-      createdName = await createProject(name);
-    }
-    if (createdName) {
-      insertMention(createdName);
+    if (!canWrite || creatingMention) return;
+    const isClient = mentionType === '@';
+    const config = isClient
+      ? { path: 'clients', directory: 'clients', label: 'Client', payload: { name, type: 'artist' } }
+      : { path: 'projects', directory: 'project-directory', label: 'Projet', payload: { name, status: 'active' } };
+    setCreatingMention(true);
+    try {
+      const token = localStorage.getItem('access_token');
+      const res = await workspaceFetch(`/api/v1/agency/${config.path}?workspace_id=${workspaceId}`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(config.payload),
+      });
+      if (!res.ok) throw new Error('Mention creation failed');
+      const created = await res.json();
+      void cache.invalidateQueries({ queryKey: [config.directory, workspaceId] });
+      toast.success(`${config.label} "${name}" créé !`);
+      if (captureInputRef.current?.value === captureText) {
+        insertMention(created.name);
+      }
+    } catch {
+      toast.error(`Impossible de créer ${isClient ? 'le client' : 'le projet'}.`);
+    } finally {
+      setCreatingMention(false);
     }
   };
 
-  // Get filtered suggestions (with "create new" option)
-  const getMentionSuggestions = () => {
-    const term = mentionQuery.trim();
-    const lowerTerm = term.toLowerCase();
-    const clientResult = searchClients && !waitingForSearch && !clientSuggestions.isFetching
-      ? clientSuggestions.data : undefined;
-    const matches = mentionType === '@'
-      ? clientResult?.items.map(client => client.name) ?? []
-      : projects.filter(project => project.toLowerCase().includes(lowerTerm));
-    const exactMatch = matches.some(name => name.toLowerCase() === lowerTerm);
-    return {
-      existing: matches.slice(0, 5),
-      canCreate: canWrite && !exactMatch && term.length >= 2 && !term.includes(' ') &&
-        (mentionType === '#' || Boolean(clientResult && !clientResult.has_more && !clientSuggestions.isError)),
-      createName: term.charAt(0).toUpperCase() + term.slice(1),
-    };
-  };
-  const mentionSuggestions = getMentionSuggestions();
-  const isSearchingClients = searchClients && (waitingForSearch || clientSuggestions.isPending || clientSuggestions.isFetching);
+  const suggestions = mentionType === '@' ? clientSuggestions : projectSuggestions;
+  const searching = searchEnabled && (waitingForSearch || suggestions.isPending || suggestions.isFetching);
+  const searchFailed = searchEnabled && !searching && suggestions.isError;
+  const result = searchEnabled && !searching && !searchFailed ? suggestions.data : undefined;
+  const matches = result?.items ?? [];
+  const allMatchesLoaded = result && ('has_more' in result ? !result.has_more : result.total === matches.length);
+  const alreadyExists = mentionType === '@'
+    ? matches.some(item => item.name.toLowerCase() === term.toLowerCase())
+    : matches.length > 0;
+  const canCreate = canWrite && allMatchesLoaded && !alreadyExists && term.length >= 2 && !/\s/.test(term);
+  const createName = term.charAt(0).toUpperCase() + term.slice(1);
+  const mentionLabel = mentionType === '@' ? 'clients' : 'projets';
 
   const fetchInbox = useCallback(async () => {
-    if (!workspaceId) return;
-    
     setLoading(true);
     try {
       const token = localStorage.getItem('access_token');
       const params = new URLSearchParams({
-        workspace_id: workspaceId,
+        workspace_id: String(workspaceId),
         limit: '100',
       });
       
@@ -435,14 +331,12 @@ function InboxContent() {
   }, [workspaceId, statusFilter, typeFilter]);
 
   useEffect(() => {
-    if (workspaceId) {
-      fetchInbox();
-    }
-  }, [fetchInbox, workspaceId]);
+    fetchInbox();
+  }, [fetchInbox]);
 
   // Quick capture submit
   const handleCapture = async () => {
-    if (!captureText.trim()) return;
+    if (!canWrite || !captureText.trim() || isCapturing || creatingMention) return;
     
     setIsCapturing(true);
     try {
@@ -464,6 +358,7 @@ function InboxContent() {
       setCaptureText('');
       setCaptureLink('');
       setShowCaptureExpanded(false);
+      setShowMentions(false);
       toast.success('Capturé !');
       fetchInbox();
     } catch (err) {
@@ -558,41 +453,6 @@ function InboxContent() {
     }
   };
 
-  // Show error if no workspace
-  if (workspaceError) {
-    return (
-      <div className="p-6 max-w-5xl mx-auto">
-        <Card className="border-orange-200 bg-orange-50 dark:bg-orange-950/20">
-          <CardContent className="pt-6">
-            <div className="text-center space-y-6">
-              <Inbox className="h-12 w-12 mx-auto text-orange-500" />
-              <div className="space-y-2">
-                <h2 className="text-xl font-semibold text-orange-800 dark:text-orange-200">
-                  {workspaceError}
-                </h2>
-                <p className="text-orange-600 dark:text-orange-300">
-                  Veuillez créer un workspace pour utiliser l'inbox.
-                </p>
-              </div>
-              <Link href="/workspaces">
-                <Button>Gérer les Workspaces</Button>
-              </Link>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
-
-  // Show loading if workspace not yet determined
-  if (!workspaceId) {
-    return (
-      <div className="p-6 max-w-5xl mx-auto flex items-center justify-center h-64">
-        <RadarSpinner className="h-8 w-8 animate-spin text-primary" />
-      </div>
-    );
-  }
-
   return (
     <div className="p-6 max-w-5xl mx-auto space-y-6">
       {/* Header */}
@@ -627,32 +487,33 @@ function InboxContent() {
             />
             
             {/* Mention Suggestions Dropdown */}
-            {showMentions && (mentionSuggestions.existing.length > 0 || mentionSuggestions.canCreate || isSearchingClients || (searchClients && clientSuggestions.isError)) && (
+            {showMentions && (matches.length > 0 || canCreate || searching || searchFailed) && (
               <div className="absolute top-16 left-0 z-50 w-64 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 py-1">
                 <div className="px-3 py-1 text-xs font-medium text-gray-500 border-b border-gray-100 dark:border-gray-700">
                   {mentionType === '@' ? 'Clients' : 'Projets'}
                 </div>
-                {isSearchingClients && <p role="status" className="px-3 py-2 text-sm">Recherche des clients…</p>}
-                {searchClients && clientSuggestions.isError && <p role="alert" className="px-3 py-2 text-sm">Impossible de rechercher les clients.</p>}
-                {mentionSuggestions.existing.map((item, idx) => (
+                {searching && <p role="status" className="px-3 py-2 text-sm">Recherche des {mentionLabel}…</p>}
+                {searchFailed && <p role="alert" className="px-3 py-2 text-sm">Impossible de rechercher les {mentionLabel}.</p>}
+                {matches.map(item => (
                   <button
-                    key={idx}
-                    onClick={() => insertMention(item)}
+                    key={item.id}
+                    onClick={() => insertMention(item.name)}
                     className="w-full px-3 py-2 text-left hover:bg-gray-50 dark:hover:bg-gray-700/50 flex items-center gap-2 transition-colors"
                   >
                     <span style={{ color: mentionType === '@' ? '#7adb62' : '#d69c55', fontWeight: 500 }}>
-                      {mentionType}{item}
+                      {mentionType}{item.name}
                     </span>
                   </button>
                 ))}
                 {/* Create new option */}
-                {mentionSuggestions.canCreate && (
+                {canCreate && (
                   <button
-                    onClick={() => handleCreateMention(mentionSuggestions.createName)}
+                    onClick={() => handleCreateMention(createName)}
+                    disabled={creatingMention}
                     className="w-full px-3 py-2 text-left hover:bg-green-50 dark:hover:bg-green-900/20 text-green-600 dark:text-green-400 flex items-center gap-2 transition-colors border-t border-gray-100 dark:border-gray-700"
                   >
                     <Plus className="h-4 w-4" />
-                    <span>Créer "{mentionSuggestions.createName}"</span>
+                    <span>Créer "{createName}"</span>
                   </button>
                 )}
               </div>
@@ -684,7 +545,7 @@ function InboxContent() {
                   <Button
                     size="sm"
                     onClick={handleCapture}
-                    disabled={!captureText.trim() || isCapturing}
+                    disabled={!canWrite || !captureText.trim() || isCapturing || creatingMention}
                   >
                     {isCapturing ? (
                       <RadarSpinner className="h-4 w-4 animate-spin" />
