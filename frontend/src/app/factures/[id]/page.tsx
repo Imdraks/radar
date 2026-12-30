@@ -2,12 +2,14 @@
 import { InvoiceCorrections } from '@/components/billing/InvoiceCorrections';
 import {InvoiceLegalFields, type InvoiceLegalDetails} from '@/components/billing/InvoiceLegalFields';
 import { InvoicePaymentTermsField, invoicePaymentTermsText, readInvoicePaymentTerms } from '@/components/billing/InvoicePaymentTerms';
+import { InvoiceSepaMandate } from '@/components/billing/InvoiceSepaMandate';
 import {
   BillingDocumentLines, BillingSaveActions, billingDocumentIsDirty, billingDraftTotals,
   formatBillingAmount as formatCurrency, type BillingLine,
 } from '@/components/billing/BillingDocumentLines';
 import { OnsiteSignature, OnsiteSignatureAction } from '@/components/billing/OnsiteSignature';
 import { workspaceFetch } from "@/lib/workspace-fetch";
+import { usesSepaMandate } from "@/lib/sepa-mandates";
 
 import { useState, useEffect } from 'react';
 import { useRouter, useParams } from 'next/navigation';
@@ -620,6 +622,9 @@ export default function InvoiceDetailPage() {
           signedAt={invoice.onsite_signed_at}
           blockedReason={editing ? 'Terminez la modification de la facture pour la faire signer.' : invoice.status === 'DRAFT' ? 'Émettez la facture avant de la faire signer.' : invoice.status === 'CANCELLED' || invoice.credited_at ? 'Cette facture est close.' : undefined}
         />
+      )}
+      {usesSepaMandate(invoice.terms) && !editing && (
+        <InvoiceSepaMandate key={invoice.id} id={invoice.id} revision={invoice.updated_at} />
       )}
 
       {invoice.status === 'DRAFT' && (

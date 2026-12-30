@@ -2,7 +2,7 @@
 Billing models for quotes (devis) and invoices (factures)
 Part of the Radar Business subscription
 """
-from datetime import datetime, date
+from datetime import datetime, date, timezone
 from decimal import Decimal
 from enum import Enum as PyEnum
 from sqlalchemy import (
@@ -314,6 +314,29 @@ class BillingSignature(Base):
     attestation = Column(Text, nullable=False)
     document_sha256 = Column(String(64), nullable=False)
     signed_pdf = deferred(Column(EncryptedBinary("billing-signature"), nullable=False))
+
+
+class InvoiceSepaMandate(Base):
+    __tablename__ = "invoice_sepa_mandates"
+    __table_args__ = (
+        CheckConstraint(
+            "(signed_at IS NULL AND signed_pdf IS NULL AND document_sha256 IS NULL) OR "
+            "(signed_at IS NOT NULL AND signed_pdf IS NOT NULL AND document_sha256 IS NOT NULL)",
+            name="ck_sepa_mandate_signature_complete",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False, unique=True)
+    workspace_id = Column(Integer, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    reference = Column(String(35), nullable=False, unique=True)
+    creditor_identifier = Column(String(35), nullable=False)
+    parties = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    signed_at = Column(DateTime(timezone=True))
+    recorded_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    document_sha256 = Column(String(64))
+    signed_pdf = deferred(Column(EncryptedBinary("sepa-mandate")))
 
 
 class BillingCounter(Base):

@@ -20,6 +20,10 @@ POLICY = json.loads(
 )
 MAX_ROWS = 100000
 MAX_BYTES = 30 * 1024 * 1024
+EVIDENCE_FILES = {
+    "billing_signatures": ("signature", "billing-signature"),
+    "invoice_sepa_mandates": ("mandat-sepa", "sepa-mandate"),
+}
 SECRET_KEY = re.compile(
     r"token|secret|password|passphrase|authorization|credentials?|access.?key|api.?key|cookie|private.?key|_encrypted|backup.?codes|^auth$|^key$|^jwt$",
     re.I,
@@ -184,7 +188,7 @@ def archive(db, workspace_id):
             # Preserve financial decimals exactly; no binary float conversion.
             value = cast(col, Text) if isinstance(col.type, Numeric) else col
             columns.extend([literal(key), value])
-        if name == "billing_signatures":
+        if name in EVIDENCE_FILES:
             columns.extend([literal("_signature_file"), func.encode(table.c.signed_pdf, "hex")])
         payload = func.jsonb_build_object(*columns[:80])
         for start in range(80, len(columns), 80):
@@ -253,13 +257,15 @@ def archive(db, workspace_id):
     result = db.execute(union_all(*selects).execution_options(stream_results=True))
     try:
         for dataset, payload in result:
-            if dataset == "billing_signatures":
-                encrypted = bytes.fromhex(payload.pop("_signature_file"))
-                filename = f"documents/signature-{payload['id']}.pdf"
-                document = decrypt_binary(encrypted, "billing-signature")
-                size += len(document)
-                signature_files[filename] = document
-                payload["signed_pdf_path"] = filename
+            if dataset in EVIDENCE_FILES:
+                encoded = payload.pop("_signature_file")
+                if encoded is not None:
+                    prefix, context = EVIDENCE_FILES[dataset]
+                    filename = f"documents/{prefix}-{payload['id']}.pdf"
+                    document = decrypt_binary(bytes.fromhex(encoded), context)
+                    size += len(document)
+                    signature_files[filename] = document
+                    payload["signed_pdf_path"] = filename
             payload = scrub(payload)
             raw = json.dumps(
                 payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False

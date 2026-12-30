@@ -29,6 +29,7 @@ EMITTER_FIELDS = (
     "capital_social",
     "rcs_city",
     "tva_franchise",
+    "sepa_creditor_identifier",
     "payment_info",
     "logo_drive_file_id",
 )

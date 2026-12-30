@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Check, Download, PenLine } from "lucide-react";
@@ -9,8 +9,10 @@ import { ForceLightMode } from "@/components/landing/ForceLightMode";
 import { ProtectedRoute } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { SignaturePad } from "@/components/billing/SignaturePad";
 import { workspaceFetch } from "@/lib/workspace-fetch";
 import { useSubscriptionStore } from "@/store/subscriptionStore";
+import { usesSepaMandate } from "@/lib/sepa-mandates";
 import "@/app/contact/contact.css";
 
 type Kind = "quotes" | "invoices";
@@ -131,14 +133,10 @@ function SigningSteps({ kind, id }: { kind: Kind; id: string }) {
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState("");
   const [consent, setConsent] = useState(false);
-  const [hasInk, setHasInk] = useState(false);
+  const [drawing, setDrawing] = useState("");
+  const [sepa, setSepa] = useState(false);
   const [message, setMessage] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const pointer = useRef<number | null>(null);
-  const last = useRef({ x: 0, y: 0 });
-  const drawing = useRef("");
-  const moved = useRef(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -150,8 +148,9 @@ function SigningSteps({ kind, id }: { kind: Kind; id: string }) {
         const options = { headers, signal: controller.signal };
         const status = await workspaceFetch(base, options);
         await requireSuccess(status, "Ce document est indisponible.");
-        const { onsite_signed_at: alreadySigned } = await status.json();
+        const { onsite_signed_at: alreadySigned, terms } = await status.json();
         if (controller.signal.aborted) return;
+        setSepa(kind === "invoices" && usesSepaMandate(terms));
         if (alreadySigned) {
           setSignedAt(alreadySigned);
           return;
@@ -180,20 +179,11 @@ function SigningSteps({ kind, id }: { kind: Kind; id: string }) {
       controller.abort();
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
-  }, [base, reload]);
+  }, [base, kind, reload]);
 
   useEffect(() => {
     if (!loading) heading.current?.focus();
   }, [step, signedAt, loading]);
-
-  useEffect(() => {
-    const field = canvas.current;
-    if (step !== 2 || !field || !drawing.current) return;
-    const image = new Image();
-    image.onload = () => field.getContext("2d")?.drawImage(image, 0, 0);
-    image.src = "data:image/png;base64," + drawing.current;
-    return () => { image.onload = null; };
-  }, [step, loading]);
 
   const goTo = (next: number) => {
     setDirection(next < step ? "back" : "forward");
@@ -203,52 +193,10 @@ function SigningSteps({ kind, id }: { kind: Kind; id: string }) {
 
   const refresh = () => {
     setConsent(false);
-    setHasInk(false);
-    drawing.current = "";
-    pointer.current = null;
+    setDrawing("");
     setPreview(undefined);
     goTo(0);
     setReload(previous => previous + 1);
-  };
-
-  const point = (event: PointerEvent<HTMLCanvasElement>) => {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    return {
-      x: (event.clientX - bounds.left) * event.currentTarget.width / bounds.width,
-      y: (event.clientY - bounds.top) * event.currentTarget.height / bounds.height,
-    };
-  };
-
-  const draw = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (busy || pointer.current !== event.pointerId) return;
-    const context = event.currentTarget.getContext("2d");
-    if (!context) return;
-    const next = point(event);
-    context.lineWidth = 5;
-    context.lineCap = "round";
-    context.strokeStyle = "#182033";
-    context.beginPath();
-    context.moveTo(last.current.x, last.current.y);
-    context.lineTo(next.x, next.y);
-    context.stroke();
-    last.current = next;
-    moved.current = true;
-  };
-
-  const finishStroke = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (pointer.current !== event.pointerId) return;
-    pointer.current = null;
-    if (moved.current) {
-      drawing.current = event.currentTarget.toDataURL("image/png").split(",")[1];
-      setHasInk(true);
-    }
-  };
-
-  const clear = () => {
-    const field = canvas.current;
-    if (field) field.getContext("2d")?.clearRect(0, 0, field.width, field.height);
-    drawing.current = "";
-    setHasInk(false);
   };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -256,7 +204,7 @@ function SigningSteps({ kind, id }: { kind: Kind; id: string }) {
     if (!preview || busy) return;
     if (step === 0) { goTo(1); return; }
     if (step === 1 && name.trim().length >= 2 && consent) { goTo(2); return; }
-    if (step !== 2 || !consent || !hasInk || !drawing.current) return;
+    if (step !== 2 || !consent || !drawing) return;
     setBusy(true);
     setMessage("");
     try {
@@ -266,12 +214,12 @@ function SigningSteps({ kind, id }: { kind: Kind; id: string }) {
         body: JSON.stringify({
           signer_name: name.trim(), consent, attestation: preview.attestation,
           document_sha256: preview.document_sha256, document_version: preview.document_version,
-          signature_png: drawing.current,
+          signature_png: drawing,
         }),
       });
       await requireSuccess(res, "Impossible d’enregistrer la signature.");
       const result = await res.json();
-      drawing.current = "";
+      setDrawing("");
       setSignedAt(result.signed_at);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Impossible d’enregistrer la signature.");
@@ -298,7 +246,10 @@ function SigningSteps({ kind, id }: { kind: Kind; id: string }) {
               <span className="radar-contact-success-mark"><Check size={28} aria-hidden="true" /></span>
               <h2 tabIndex={-1} ref={heading}>{kind === "quotes" ? "Devis signé." : "Facture signée."}</h2>
               <p>Enregistré le {new Date(signedAt).toLocaleString("fr-FR")}.</p>
-              <div className="mt-6"><SignedDownload kind={kind} id={id} /></div>
+              <div className="mt-6 flex flex-wrap justify-center gap-2">
+                <SignedDownload kind={kind} id={id} />
+                {sepa && <Button asChild className="min-h-11 rounded-full"><Link href={back + "#mandat-sepa"}>Continuer vers le mandat SEPA</Link></Button>}
+              </div>
             </div>
           ) : loading ? (
             <div className="radar-contact-step" role="status">Préparation du PDF…</div>
@@ -343,30 +294,9 @@ function SigningSteps({ kind, id }: { kind: Kind; id: string }) {
                     </label>
                   </div>
                 )}
-                {step === 2 && (
-                  <div className="mt-6 w-full space-y-2 text-left">
-                    <p id="onsite-pad-label" className="text-sm font-medium">Signature manuscrite</p>
-                    <canvas
-                      ref={canvas}
-                      width={1000}
-                      height={420}
-                      aria-labelledby="onsite-pad-label"
-                      className="block aspect-[10/4.2] min-h-36 w-full touch-none rounded-xl border border-primary/30 bg-white"
-                      onPointerDown={event => {
-                        if (busy || pointer.current !== null || event.button !== 0) return;
-                        pointer.current = event.pointerId;
-                        moved.current = false;
-                        last.current = point(event);
-                        event.currentTarget.setPointerCapture(event.pointerId);
-                      }}
-                      onPointerMove={draw}
-                      onLostPointerCapture={finishStroke}
-                    />
-                    <Button type="button" variant="ghost" size="sm" onClick={clear} disabled={busy || !hasInk}>Effacer le tracé</Button>
-                  </div>
-                )}
+                {step === 2 && <SignaturePad value={drawing} onChange={setDrawing} disabled={busy} />}
                 <Button type="submit" className="radar-contact-continue"
-                  disabled={busy || (step === 1 && (name.trim().length < 2 || !consent)) || (step === 2 && !hasInk)}>
+                  disabled={busy || (step === 1 && (name.trim().length < 2 || !consent)) || (step === 2 && !drawing)}>
                   {busy ? "Enregistrement…" : step === 2 ? "Enregistrer la signature" : <>Continuer<ArrowRight size={16} aria-hidden="true" /></>}
                 </Button>
                 {message && (

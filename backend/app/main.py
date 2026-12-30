@@ -115,6 +115,7 @@ from app.api.subscription import router as subscription_router
 # ============================================================================
 from app.api.billing import router as billing_router
 from app.api.billing_signatures import router as billing_signatures_router
+from app.api.sepa_mandates import router as sepa_mandates_router
 
 # ============================================================================
 # BANKING - Connexions bancaires - Radar Business
@@ -388,6 +389,7 @@ app.include_router(subscription_router, prefix="/api/v1", tags=["Subscription"])
 billing_access = [Depends(get_current_workspace), Depends(require_feature(Feature.INVOICES)), Depends(require_workspace_write)]
 app.include_router(billing_router, dependencies=billing_access, prefix="/api/v1/billing", tags=["Billing"])
 app.include_router(billing_signatures_router, dependencies=billing_access, prefix="/api/v1/billing", tags=["Billing signatures"])
+app.include_router(sepa_mandates_router, dependencies=billing_access, prefix="/api/v1/billing", tags=["SEPA mandates"])
 app.include_router(credit_notes_router, dependencies=billing_access, prefix="/api/v1/billing", tags=["Credit notes"])
 
 # ============================================================================

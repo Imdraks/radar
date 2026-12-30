@@ -304,6 +304,22 @@
       ],
       "excluded_columns": ["signed_pdf"]
     },
+    "invoice_sepa_mandates": {
+      "direct": true,
+      "columns": [
+        "id",
+        "invoice_id",
+        "workspace_id",
+        "reference",
+        "creditor_identifier",
+        "parties",
+        "created_at",
+        "signed_at",
+        "recorded_by",
+        "document_sha256"
+      ],
+      "excluded_columns": ["signed_pdf"]
+    },
     "billing_clients": {
       "direct": true,
       "columns": [
@@ -1608,6 +1624,7 @@
         "capital_social",
         "rcs_city",
         "tva_franchise",
+        "sepa_creditor_identifier",
         "logo_drive_file_id",
         "payment_info",
         "plan",

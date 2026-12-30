@@ -103,6 +103,7 @@ class Workspace(Base):
     capital_social: Mapped[Optional[str]] = mapped_column(String(50))  # "10 000 €"
     rcs_city: Mapped[Optional[str]] = mapped_column(String(100))  # Ville d'immatriculation RCS
     tva_franchise: Mapped[Optional[bool]] = mapped_column(default=False)  # Franchise de base TVA (art. 293 B)
+    sepa_creditor_identifier: Mapped[Optional[str]] = mapped_column(String(35))
     logo_drive_file_id: Mapped[Optional[str]] = mapped_column(String(255))
     
     # Payment info (IBAN, BIC, payment instructions)

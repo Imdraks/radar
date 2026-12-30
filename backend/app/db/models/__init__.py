@@ -110,6 +110,7 @@ from .workspace import (
 from .billing import (
     BillingClient,
     BillingSignature,
+    InvoiceSepaMandate,
     Quote,
     QuoteItem,
     Invoice,

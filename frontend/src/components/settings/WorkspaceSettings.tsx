@@ -107,12 +107,13 @@ interface WorkspaceDetail {
   capital_social: string | null;
   rcs_city: string | null;
   tva_franchise: boolean | null;
+  sepa_creditor_identifier: string | null;
 }
 
 export type WorkspaceCompanyInfo = Pick<WorkspaceDetail,
   "id" | "legal_name" | "legal_address" | "legal_city" | "legal_postal_code" |
   "legal_country" | "legal_phone" | "legal_email" | "siret" | "vat_number" |
-  "forme_juridique" | "capital_social" | "rcs_city" | "tva_franchise"
+  "forme_juridique" | "capital_social" | "rcs_city" | "tva_franchise" | "sepa_creditor_identifier"
 >;
 
 interface InviteEmail {
@@ -376,6 +377,7 @@ export function CompanyInfoSection({
     capital_social: workspace.capital_social || "",
     rcs_city: workspace.rcs_city || "",
     tva_franchise: workspace.tva_franchise || false,
+    sepa_creditor_identifier: workspace.sepa_creditor_identifier || "",
   });
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState(false);
@@ -448,6 +450,7 @@ export function CompanyInfoSection({
       rcs_city: form.rcs_city,
       capital_social: form.capital_social,
       tva_franchise: form.tva_franchise,
+      sepa_creditor_identifier: form.sepa_creditor_identifier,
       legal_phone: form.legal_phone,
       legal_email: form.legal_email,
     });
@@ -719,6 +722,21 @@ export function CompanyInfoSection({
         </div>
 
         {/* Save */}
+        <div className="space-y-1.5">
+          <Label htmlFor="sepa-creditor-identifier">Identifiant créancier SEPA (ICS)</Label>
+          <Input
+            id="sepa-creditor-identifier"
+            autoComplete="off"
+            maxLength={70}
+            value={form.sepa_creditor_identifier}
+            onChange={(event) => handleChange("sepa_creditor_identifier", event.target.value)}
+            disabled={!isAdmin}
+            aria-describedby="sepa-creditor-help"
+          />
+          <p id="sepa-creditor-help" className="text-sm text-muted-foreground">
+            Renseignez l’identifiant fourni par votre banque ou prestataire de paiement pour préparer vos mandats SEPA.
+          </p>
+        </div>
         {isAdmin && (
           <div className="flex items-center gap-3">
             <Button onClick={handleSave} disabled={saving} size="sm">
